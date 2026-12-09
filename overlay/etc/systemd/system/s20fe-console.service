@@ -1,0 +1,13 @@
+[Unit]
+Description=Phone screen console: landscape rotation and a large font
+After=console-setup.service systemd-vconsole-setup.service getty@tty1.service
+Before=s20fe-screen.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/s20fe/screen.conf
+ExecStart=/usr/local/sbin/s20fe-console
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Console look on the phone screen (settings in /etc/s20fe/screen.conf):
+#   SCREEN_ROTATE       0 portrait, 1 landscape (90° clockwise), 2 upside down,
+#                       3 landscape (90° counter-clockwise)
+#   CONSOLE_FONT        a font from /usr/share/consolefonts (without .psf.gz)
+#   CONSOLE_FONT_DOUBLE yes = draw it at twice the size
+set -u
+ROT=${SCREEN_ROTATE:-1}
+FONT=${CONSOLE_FONT:-Uni2-TerminusBold24x12}
+F=/usr/share/consolefonts/$FONT.psf.gz
+[ -w /sys/class/graphics/fbcon/rotate_all ] && echo "$ROT" > /sys/class/graphics/fbcon/rotate_all
+if [ -f "$F" ]; then
+  case "${CONSOLE_FONT_DOUBLE:-yes}" in yes|1|true) D=-d ;; *) D= ;; esac
+  for t in /dev/tty1 /dev/tty2 /dev/tty3 /dev/tty4 /dev/tty5 /dev/tty6; do
+    [ -e "$t" ] && setfont -C "$t" $D "$F" 2>/dev/null
+  done
+else
+  echo "font $F not found" >&2
+fi
+echo "console: rotation $ROT, font $FONT${D:+ (doubled)}, $(stty -F /dev/tty1 size 2>/dev/null | awk '{print $2" x "$1}') characters"

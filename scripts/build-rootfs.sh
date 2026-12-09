@@ -30,6 +30,7 @@ PKGS=(
   openssh-server netplan.io wpasupplicant iw wireless-regdb rfkill
   iproute2 iputils-ping netbase curl wget avahi-daemon libnss-mdns
   i2c-tools pciutils usbutils dosfstools e2fsprogs zstd lm-sensors
+  kbd console-setup-linux
   nano vim-tiny less htop tmux bash-completion unattended-upgrades
 )
 R=/tmp/rootfs
@@ -174,13 +175,18 @@ fi
 sed -i "/^\[Service\]/a Environment=SSH_USER=$PHONE_USER" "$R/etc/systemd/system/s20fe-ip-notify.service"
 in_root systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon \
   r8q-battery.service r8q-wifi.service r8q-usb-gadget.service s20fe-ip-notify.service \
-  r8q-touch.service s20fe-screen.service >/dev/null 2>&1
+  r8q-touch.service s20fe-screen.service s20fe-console.service >/dev/null 2>&1
 in_root systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target \
   suspend-then-hibernate.target >/dev/null 2>&1
 mkdir -p "$R/var/log/journal"
 
 # AMOLED: console off after SCREEN_OFF_MINUTES, on by touch / button (s20fe-screen)
-echo "SCREEN_OFF_MINUTES=${SCREEN_OFF_MINUTES:-1}" > "$R/etc/s20fe/screen.conf"
+cat > "$R/etc/s20fe/screen.conf" <<SCR
+SCREEN_OFF_MINUTES=${SCREEN_OFF_MINUTES:-1}
+SCREEN_ROTATE=${SCREEN_ROTATE:-1}
+CONSOLE_FONT=${CONSOLE_FONT:-Uni2-TerminusBold24x12}
+CONSOLE_FONT_DOUBLE=${CONSOLE_FONT_DOUBLE:-yes}
+SCR
 
 # swap file (created on first boot by s20fe-mkswap.service)
 if [ "${SWAP_SIZE:-2G}" != 0 ]; then
