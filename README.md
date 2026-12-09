@@ -156,9 +156,34 @@ therefore also keeps the phone's own settings: Wi-Fi, host name, time zone, loca
 swap size, charge limit and SSH options. It also keeps everything `make update` keeps,
 including users and their group memberships.
 
+**What is checked before anything is installed:**
+
+1. **Signature.** CI signs the checksum list (`SHA256SUMS`) with a private key held only
+   as a GitHub Actions secret. The phone checks it with `ssh-keygen -Y verify` against
+   the public key it already has (`/etc/s20fe/release-signers`, from
+   `keys/release-signing.pub`). A release that someone replaced or uploaded without that
+   key is refused, even if it comes from the right repository. The check always uses the
+   key on the phone, never one from the release.
+2. **Checksums.** Every downloaded file must match the signed list.
+3. **No downgrades.** A release older than the running build is refused unless you pass
+   `--allow-downgrade`. This blocks replaying an old build that has known problems.
+4. **HTTPS.** Downloads use HTTPS only, with certificate checks, including on redirects.
+
 The command installs releases from the repository named in `/etc/s20fe/cloudupdate.conf`
-(`CLOUDUPDATE_REPO` in `config.env`). If you fork this project, CI in your fork builds
-releases that point at your fork.
+(`CLOUDUPDATE_REPO` in `config.env`).
+
+**Forks and new keys.** CI refuses to build without the signing secret. To sign your
+own releases:
+
+```sh
+ssh-keygen -t ed25519 -N '' -C s20fe-release -f work/signing/release-signing
+cp work/signing/release-signing.pub keys/release-signing.pub      # commit this
+gh secret set RELEASE_SIGNING_KEY < work/signing/release-signing  # private key -> CI
+```
+
+Keep a backup of the private key. Phones trust the public key that their installed
+build carries. Install a build with a new key through `make update` once, and
+`cloudupdate` accepts releases signed with that key from then on.
 
 ## Battery charge limit
 

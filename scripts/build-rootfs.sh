@@ -199,6 +199,13 @@ MOD
 # device settings and cloudupdate source
 echo "DTB_VARIANT=${DTB_VARIANT:-simpledrm}" > "$R/etc/s20fe/device.conf"
 echo "REPO=${CLOUDUPDATE_REPO:-andrewpushkin/s20fe-play}" > "$R/etc/s20fe/cloudupdate.conf"
+# cloudupdate installs only releases signed with this key (ssh-keygen -Y verify)
+SIGNPUB="$SRC/${RELEASE_SIGNING_PUBKEY:-keys/release-signing.pub}"
+if [ -s "$SIGNPUB" ]; then
+  printf 's20fe-release namespaces="s20fe-release" %s\n' "$(cut -d' ' -f1,2 "$SIGNPUB")" > "$R/etc/s20fe/release-signers"
+else
+  warn "no release signing key ($SIGNPUB): cloudupdate will refuse every release"
+fi
 
 # build stamp (lets `make update` / cloudupdate tell which build is running)
 cat > "$R/etc/s20fe-release" <<REL
