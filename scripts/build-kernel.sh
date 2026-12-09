@@ -65,7 +65,9 @@ for frag in "$R8Q/config/r8q_bringup.config" "$SRC/config/server.config"; do
 done
 
 log "building with $(nproc) jobs"
-make -s -C "$KSRC" O="$KOUT" -j"$(nproc)" Image modules \
+# kbuild's normal one-line-per-file output (CC/LD/...), so a long build shows
+# progress; KBUILD_QUIET=1 hides it
+make ${KBUILD_QUIET:+-s} -C "$KSRC" O="$KOUT" -j"$(nproc)" Image modules \
   qcom/sm8250-samsung-r8q.dtb qcom/sm8250-samsung-r8q-simpledrm.dtb
 
 KREL="$(make -s -C "$KSRC" O="$KOUT" kernelrelease)"
