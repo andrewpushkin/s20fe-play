@@ -137,6 +137,17 @@ in_root ssh-keygen -A >/dev/null
 # networking: systemd-networkd via netplan (Wi-Fi) + r8q's static usb0 gadget
 ln -sf ../run/systemd/resolve/stub-resolv.conf "$R/etc/resolv.conf"
 if [ -n "${WIFI_SSID:-}" ]; then
+  # netplan's networkd backend cannot match Wi-Fi by driver, so a .link file gives
+  # the QCA6390 a fixed name and a fixed MAC (ath11k picks a random one per boot
+  # on this phone, which would change the DHCP address every boot).
+  cat > "$R/etc/systemd/network/10-r8q-wlan.link" <<LINK
+[Match]
+Driver=ath11k_pci
+
+[Link]
+Name=wlan0
+MACAddress=$WIFI_MAC
+LINK
   python3 - "$R/etc/netplan/50-wifi.yaml" <<'PY'
 import json, os, sys
 e = os.environ
@@ -145,10 +156,6 @@ y = f"""network:
   renderer: networkd
   wifis:
     wlan0:
-      match:
-        driver: ath11k_pci
-      set-name: wlan0
-      macaddress: {json.dumps(e['WIFI_MAC'])}
       regulatory-domain: {json.dumps(e.get('WIFI_COUNTRY') or 'US')}
       dhcp4: true
       optional: true
