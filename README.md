@@ -142,7 +142,7 @@ To push a new kernel without changing the rootfs, use `make deploy-kernel`.
 ### From GitHub CI: `cloudupdate`
 
 Every push to this repository that changes the system is built by GitHub Actions
-(`.github/workflows/build.yml`, about an hour) and published as a
+(`.github/workflows/build.yml`; the kernel and the rootfs build in parallel, and an unchanged kernel or toolchain is reused from cache) and published as a
 [release](https://github.com/andrewpushkin/s20fe-play/releases). On the phone:
 
 ```sh

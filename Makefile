@@ -35,7 +35,7 @@ WORKDIRS    = mkdir -p work/out work/.home work/.adb
 OUT := work/out
 
 .PHONY: help all build image config usb usb-status info download flash flash-os images install net tether \
-        ssh wifi-ip deploy-kernel update kernel uefi vbmeta rootfs shell clean distclean
+        ssh wifi-ip deploy-kernel update kernel uefi vbmeta rootfs rootfs-base shell clean distclean
 .DEFAULT_GOAL := help
 
 help:
@@ -76,10 +76,16 @@ $(OUT)/vbmeta.img:
 	@$(WORKDIRS)
 	$(RUN_USER) ./scripts/make-vbmeta.sh
 
+# the base system needs no kernel (CI builds both at the same time); the modules go
+# in last
 rootfs: $(OUT)/rootfs.tar.zst
-$(OUT)/rootfs.tar.zst: $(OUT)/Image config.env scripts/build-rootfs.sh $(shell find overlay -type f)
+rootfs-base: $(OUT)/rootfs-base.tar.zst
+$(OUT)/rootfs-base.tar.zst: config.env scripts/build-rootfs.sh $(shell find overlay keys -type f)
 	@$(WORKDIRS)
 	$(RUN_ROOT) ./scripts/build-rootfs.sh; rc=$$?; $(FIXOWN); exit $$rc
+$(OUT)/rootfs.tar.zst: $(OUT)/rootfs-base.tar.zst $(OUT)/Image scripts/finish-rootfs.sh
+	@$(WORKDIRS)
+	$(RUN_ROOT) ./scripts/finish-rootfs.sh; rc=$$?; $(FIXOWN); exit $$rc
 
 images: $(OUT)/userdata.simg
 $(OUT)/userdata.simg: $(OUT)/rootfs.tar.zst $(OUT)/Image scripts/make-images.sh

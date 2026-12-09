@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build the Ubuntu arm64 root filesystem for the phone -> work/out/rootfs.tar.zst
+# Build the Ubuntu arm64 root filesystem for the phone, without the kernel modules
+# -> work/out/rootfs-base.tar.zst (finish-rootfs.sh adds the modules -> rootfs.tar.zst).
+# Needs no kernel, so CI builds it in parallel with the kernel.
 # Runs in the builder container as root (--privileged: binfmt + chroot).
 . "$(dirname "$0")/lib.sh"
 [ "$(id -u)" = 0 ] || die "run as root in the container"
-[ -f "$OUTD/kernel.release" ] || die "build the kernel first (make kernel)"
 fetch_r8q_arch
-KREL="$(cat "$OUTD/kernel.release")"
 
 # qemu-aarch64 for the arm64 chroot. F flag = the interpreter is opened now, so it
 # also works inside the chroot. Registered in the (WSL) kernel until it reboots.
@@ -50,9 +50,7 @@ trap umount_chroot EXIT
 mount_chroot
 in_root() { chroot "$R" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 "$@"; }
 
-log "kernel modules ($KREL) + Wi-Fi firmware"
-zstd -dc "$OUTD/modules.tar.zst" | tar -C "$R/usr" -xf -
-in_root depmod -a "$KREL"
+log "Wi-Fi firmware"
 FW="$R/usr/lib/firmware/ath11k/QCA6390/hw2.0"
 mkdir -p "$FW"
 for f in amss.bin board-2.bin m3.bin; do
@@ -211,7 +209,6 @@ fi
 cat > "$R/etc/s20fe-release" <<REL
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 BUILD_GIT=$(git -C "$SRC" describe --always --dirty 2>/dev/null || echo unknown)
-KERNEL=$KREL
 REL
 
 # first-boot identity + cleanup
@@ -221,9 +218,8 @@ in_root apt-get clean
 rm -rf "$R/var/lib/apt/lists/"* "$R/tmp/"* "$R/root/.bash_history"
 
 umount_chroot; trap - EXIT
-cp "$R/etc/s20fe-release" "$OUTD/s20fe-release"
 log "packing rootfs"
-tar -C "$R" --numeric-owner --xattrs --xattrs-include='*' --acls -cf - . | zstd -q -T0 -10 -f -o "$OUTD/rootfs.tar.zst"
+tar -C "$R" --numeric-owner --xattrs --xattrs-include='*' --acls -cf - . | zstd -q -T0 -10 -f -o "$OUTD/rootfs-base.tar.zst"
 rm -rf "$R"
-chown "${HOST_UID:-0}:${HOST_GID:-0}" "$OUTD/rootfs.tar.zst"
-log "rootfs ready: work/out/rootfs.tar.zst ($(ls -sh "$OUTD/rootfs.tar.zst" | cut -d' ' -f1))"
+chown "${HOST_UID:-0}:${HOST_GID:-0}" "$OUTD/rootfs-base.tar.zst"
+log "base rootfs ready: work/out/rootfs-base.tar.zst ($(ls -sh "$OUTD/rootfs-base.tar.zst" | cut -d' ' -f1))"

@@ -1,7 +1,13 @@
-# Builds the kernel and a generic Ubuntu rootfs and publishes them as a GitHub
+# Builds the kernel and a generic Ubuntu rootfs and publishes them as a signed GitHub
 # Release. Phones install the latest release with `cloudupdate`.
 # The build has no personal settings (no Wi-Fi, no keys): cloudupdate keeps the
 # phone's own configuration.
+#
+#   builder ──┬── kernel ──────┬── publish (add modules, sign, release)
+#             └── rootfs-base ─┘
+# The builder image is cached in ghcr.io (keyed by the Dockerfile) and the kernel in
+# the Actions cache (keyed by its inputs), so a push that only changes the rootfs
+# side skips both.
 name: build
 
 on:
@@ -16,10 +22,11 @@ on:
       - initramfs/**
       - overlay/**
       - patches/**
+      - keys/**
       - scripts/build-kernel.sh
       - scripts/build-rootfs.sh
+      - scripts/finish-rootfs.sh
       - scripts/lib.sh
-      - keys/**
       - .github/workflows/build.yml
   workflow_dispatch:
 
@@ -29,40 +36,111 @@ concurrency:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
-  build:
+  builder:
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    outputs:
+      image: ${{ steps.tag.outputs.image }}
     steps:
       - name: Check the signing key secret
         env:
           KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           [ -n "$KEY" ] || { echo "::error::Secret RELEASE_SIGNING_KEY is not set: phones only install signed releases (see README)"; exit 1; }
-
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
-                      /usr/local/share/boost /usr/local/.ghcup
-          df -h /
-
       - uses: actions/checkout@v4
-
-      - name: Generic configuration
+      - id: tag
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/s20fe-builder:${{ hashFiles('Dockerfile') }}" >> "$GITHUB_OUTPUT"
+      - name: Build and push the builder image (unless cached)
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
         run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "cached: $IMAGE"
+          else
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+            docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
+
+  kernel:
+    needs: builder
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            work/out/Image
+            work/out/r8q-simpledrm.dtb
+            work/out/r8q-msm.dtb
+            work/out/modules.tar.zst
+            work/out/kernel.release
+          key: kernel-${{ hashFiles('versions.env', 'config/server.config', 'patches/**', 'initramfs/**', 'scripts/build-kernel.sh', 'scripts/lib.sh', 'Dockerfile') }}
+      - name: Free disk space
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup
+      - name: Build the kernel
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          IMAGE: ${{ needs.builder.outputs.image }}
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull -q "$IMAGE" && docker tag "$IMAGE" s20fe-builder
+          cp config.env.example config.env
+          make kernel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel
+          retention-days: 1
+          path: |
+            work/out/Image
+            work/out/r8q-simpledrm.dtb
+            work/out/r8q-msm.dtb
+            work/out/modules.tar.zst
+            work/out/kernel.release
+
+  rootfs-base:
+    needs: builder
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the base rootfs
+        env:
+          IMAGE: ${{ needs.builder.outputs.image }}
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull -q "$IMAGE" && docker tag "$IMAGE" s20fe-builder
           cp config.env.example config.env
           sed -i "s|^CLOUDUPDATE_REPO=.*|CLOUDUPDATE_REPO=${GITHUB_REPOSITORY}|" config.env
-          touch config.env
+          make rootfs-base
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rootfs-base
+          retention-days: 1
+          path: work/out/rootfs-base.tar.zst
 
-      - name: Builder image
-        run: make image
-
-      - name: Kernel
-        run: make kernel
-
-      - name: Root filesystem
-        run: make rootfs
+  publish:
+    needs: [builder, kernel, rootfs-base]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: work/out
+          merge-multiple: true
+      - name: Add the kernel modules to the rootfs
+        env:
+          IMAGE: ${{ needs.builder.outputs.image }}
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull -q "$IMAGE" && docker tag "$IMAGE" s20fe-builder
+          cp config.env.example config.env
+          # use the downloaded kernel and base rootfs as they are
+          make -o work/out/rootfs-base.tar.zst -o work/out/Image work/out/rootfs.tar.zst
 
       - name: Checksums and signature
         env:
@@ -89,7 +167,7 @@ jobs:
           TAG="build-$(date -u +%Y%m%d-%H%M)-${GITHUB_SHA::7}"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "Build $(date -u +%Y-%m-%d) ${GITHUB_SHA::7}" \
-            --notes "Kernel $(cat kernel.release), Ubuntu rootfs built from ${GITHUB_SHA}. Install on the phone with \`cloudupdate\`." \
+            --notes "Kernel $(cat kernel.release), Ubuntu rootfs built from ${GITHUB_SHA}. Signed; install on the phone with \`cloudupdate\`." \
             rootfs.tar.zst Image r8q-simpledrm.dtb r8q-msm.dtb SHA256SUMS SHA256SUMS.sig s20fe-release
           # keep the 5 newest builds
           gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
