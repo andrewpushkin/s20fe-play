@@ -17,6 +17,39 @@ s20fe_rollback() {
     echo "update FAILED uptime $($BB cut -d' ' -f1 /proc/uptime)s: $1 (old system restored)" | esp_log update.txt
 }
 
+# Keep the old system's accounts: users and groups with id 1000-59999 that the new
+# build lacks, group memberships, and every password hash.
+s20fe_merge_accounts() {
+    E=$N/etc; O=$OLD/etc
+    for f in passwd group shadow gshadow; do [ -f "$O/$f" ] && [ -f "$E/$f" ] || return 0; done
+    awk -F: -v OFS=: 'NR==FNR { if ($3>=1000 && $3<60000) old[$1]=$0; next }
+        { seen[$1]=1; print }
+        END { for (u in old) if (!(u in seen)) print old[u] }' "$O/passwd" "$E/passwd" > "$E/passwd.s20fe"
+    awk -F: -v OFS=: 'NR==FNR { mem[$1]=$4; if ($3>=1000 && $3<60000) old[$1]=$0; next }
+        { seen[$1]=1
+          if (($1 in mem) && mem[$1] != "") {
+              n=split($4 "," mem[$1], m, ","); out=""
+              for (k in have) delete have[k]
+              for (i=1;i<=n;i++) if (m[i]!="" && !(m[i] in have)) { have[m[i]]=1; out = out (out==""?"":",") m[i] }
+              $4=out }
+          print }
+        END { for (g in old) if (!(g in seen)) print old[g] }' "$O/group" "$E/group" > "$E/group.s20fe"
+    awk -F: -v OFS=: 'FILENAME==ARGV[1] { line[$1]=$0; h[$1]=$2; d[$1]=$3; next }
+        FILENAME==ARGV[2] { if ($3>=1000 && $3<60000) want[$1]=1; next }
+        { seen[$1]=1; if ($1 in h) { $2=h[$1]; $3=d[$1] } print }
+        END { for (u in want) if (!(u in seen) && (u in line)) print line[u] }' \
+        "$O/shadow" "$O/passwd" "$E/shadow" > "$E/shadow.s20fe"
+    awk -F: -v OFS=: 'FILENAME==ARGV[1] { line[$1]=$0; next }
+        FILENAME==ARGV[2] { if ($3>=1000 && $3<60000) want[$1]=1; next }
+        { seen[$1]=1; print }
+        END { for (g in want) if (!(g in seen) && (g in line)) print line[g] }' \
+        "$O/gshadow" "$O/group" "$E/gshadow" > "$E/gshadow.s20fe"
+    for f in passwd group shadow gshadow; do
+        [ -s "$E/$f.s20fe" ] && cat "$E/$f.s20fe" > "$E/$f"   # cat keeps owner and mode
+        rm -f "$E/$f.s20fe"
+    done
+}
+
 s20fe_update() {
     N=/newroot; ST=$N/.s20fe-update; OLD=$N/.s20fe-old
     [ -f "$ST/READY" ] || return 0
@@ -39,11 +72,16 @@ s20fe_update() {
         done
         touch "$ST/PHASE2"; sync
     fi
-    # Carry over what the OLD system's preserve list names (home, host keys, ...).
-    PL=$OLD/etc/s20fe/preserve; [ -f "$PL" ] || PL=$N/etc/s20fe/preserve
-    if [ -f "$PL" ]; then
+    # Carry over what the preserve lists name: the old system's (it may have been
+    # edited), the new one's (paths added by this update) and the stager's extras
+    # (a generic CI build keeps this phone's own settings).
+    LISTS=""
+    for f in "$OLD/etc/s20fe/preserve" "$N/etc/s20fe/preserve" "$ST/preserve-extra"; do
+        [ -f "$f" ] && LISTS="$LISTS $f"
+    done
+    if [ -n "$LISTS" ]; then
         set -f
-        for p in $(sed 's/#.*//' "$PL"); do
+        for p in $(cat $LISTS | sed 's/#.*//'); do
             set +f
             p=${p#/}
             case "$p" in ""|"*"|*..*|.s20fe*) set -f; continue;; esac
@@ -56,13 +94,7 @@ s20fe_update() {
         done
         set +f
     fi
-    # Keep every password that was set on the old system (users present in both).
-    if [ -f "$OLD/etc/shadow" ] && [ -f "$N/etc/shadow" ]; then
-        awk -F: -v OFS=: 'NR==FNR { h[$1]=$2; d[$1]=$3; next } ($1 in h) { $2=h[$1]; $3=d[$1] } 1' \
-            "$OLD/etc/shadow" "$N/etc/shadow" > "$N/etc/shadow.s20fe" \
-            && cat "$N/etc/shadow.s20fe" > "$N/etc/shadow"
-        rm -f "$N/etc/shadow.s20fe"
-    fi
+    s20fe_merge_accounts
     rm -rf "$ST"; sync
     echo "## s20fe: update installed (previous system kept in /.s20fe-old)"
     echo "update OK uptime $($BB cut -d' ' -f1 /proc/uptime)s" | esp_log update.txt

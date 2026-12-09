@@ -36,28 +36,13 @@ echo "[*] phone: $PHONE_USER@$PHONE_IP ($(S 'cat /etc/s20fe-release 2>/dev/null 
 S 'rm -rf ~/.s20fe-upload && mkdir -p ~/.s20fe-upload'
 for f in rootfs.tar.zst Image "$DTB"; do
   echo "[*] uploading $f ($(du -h "$O/$f" | cut -f1))"
-  S "cat > ~/.s20fe-upload/$f" < "$O/$f"
+  dst=$f; [ "$f" = "$DTB" ] && dst=r8q.dtb
+  S "cat > ~/.s20fe-upload/$dst" < "$O/$f"
 done
-S 'cat > ~/.s20fe-upload/stage.sh' <<STAGE
-U=/home/$PHONE_USER/.s20fe-upload
-echo "[phone] removing the system replaced by the previous update"
-rm -rf /.s20fe-old /.s20fe-update
-mkdir -p /.s20fe-update/root
-echo "[phone] unpacking the new rootfs"
-zstd -dc \$U/rootfs.tar.zst | tar -C /.s20fe-update/root --numeric-owner --xattrs --xattrs-include='*' --acls -xpf -
-test -x /.s20fe-update/root/usr/lib/systemd/systemd
-echo "[phone] installing kernel and dtb on the ESP"
-ls /boot/efi/EFI/BOOT/BOOTAA64.EFI >/dev/null
-cp /boot/efi/EFI/BOOT/BOOTAA64.EFI /boot/efi/EFI/BOOT/BOOTAA64.EFI.bak
-cp /boot/efi/r8q.dtb /boot/efi/r8q.dtb.bak
-cp \$U/Image /boot/efi/EFI/BOOT/BOOTAA64.EFI
-cp \$U/$DTB /boot/efi/r8q.dtb
-touch /.s20fe-update/READY
-rm -rf \$U
-sync
-echo "[phone] staged"
-STAGE
-as_root '~/.s20fe-upload/stage.sh'
+# the staging script from this checkout (the phone may run an older build without it)
+S 'cat > ~/.s20fe-upload/s20fe-stage-update' < "$HERE/overlay/usr/local/sbin/s20fe-stage-update"
+as_root '~/.s20fe-upload/s20fe-stage-update ~/.s20fe-upload'
+S 'rm -rf ~/.s20fe-upload'
 
 if [ "${NO_REBOOT:-0}" = 1 ]; then
   echo "[+] staged; it is installed on the next reboot (make ssh CMD='sudo reboot')"

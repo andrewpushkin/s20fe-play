@@ -1,0 +1,69 @@
+#!/bin/sh
+# cloudupdate: update this phone to the latest build from GitHub CI (GitHub Releases).
+#
+#   cloudupdate             install the latest build if it is newer, then reboot
+#   cloudupdate --check     only tell whether an update is available
+#   cloudupdate --force     install even if this build is already running
+#   cloudupdate --no-reboot stage it; it is installed on the next reboot
+#
+# Kept across the update: /home, ssh host keys, machine-id, passwords, users, and this
+# phone's settings (Wi-Fi, host name, time zone, swap, charge limit). See
+# /etc/s20fe/preserve. Packages installed with apt are not kept.
+set -eu
+CHECK=0 FORCE=0 REBOOT=1
+for a in "$@"; do
+  case "$a" in
+    --check) CHECK=1 ;;
+    --force) FORCE=1 ;;
+    --no-reboot) REBOOT=0 ;;
+    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option: $a (see cloudupdate --help)" >&2; exit 2 ;;
+  esac
+done
+
+REPO=andrewpushkin/s20fe-play
+DTB_VARIANT=simpledrm
+[ -f /etc/s20fe/cloudupdate.conf ] && . /etc/s20fe/cloudupdate.conf
+[ -f /etc/s20fe/device.conf ] && . /etc/s20fe/device.conf
+
+if [ "$(id -u)" != 0 ] && [ "$CHECK" = 0 ]; then exec sudo "$0" "$@"; fi
+
+# Resolve "latest" to a fixed tag first, so every file comes from the same release.
+loc=$(curl -fsSI "https://github.com/$REPO/releases/latest" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p' | tail -1)
+TAG=${loc##*/tag/}
+case "$loc" in */tag/*) ;; *) echo "no release found in github.com/$REPO (has the CI build run?)" >&2; exit 1 ;; esac
+URL="https://github.com/$REPO/releases/download/$TAG"
+
+remote=$(curl -fsSL "$URL/s20fe-release")
+remote_git=$(echo "$remote" | sed -n 's/^BUILD_GIT=//p')
+local_git=$(sed -n 's/^BUILD_GIT=//p' /etc/s20fe-release 2>/dev/null || true)
+echo "running : ${local_git:-unknown} ($(sed -n 's/^BUILD_DATE=//p' /etc/s20fe-release 2>/dev/null || echo '?'))"
+echo "latest  : $remote_git ($(echo "$remote" | sed -n 's/^BUILD_DATE=//p'), release $TAG)"
+
+if [ "$remote_git" = "$local_git" ] && [ "$FORCE" = 0 ]; then
+  echo "up to date"; exit 0
+fi
+if [ "$CHECK" = 1 ]; then
+  echo "update available: run cloudupdate"; exit 0
+fi
+
+D=/var/tmp/cloudupdate
+rm -rf "$D"; mkdir -p "$D"
+trap 'rm -rf "$D"' EXIT
+for f in SHA256SUMS rootfs.tar.zst Image "r8q-$DTB_VARIANT.dtb"; do
+  echo "downloading $f"
+  curl -fL --retry 3 --progress-bar -o "$D/$f" "$URL/$f"
+done
+echo "checking checksums"
+(cd "$D" && grep -E " \*?(rootfs\.tar\.zst|Image|r8q-$DTB_VARIANT\.dtb)\$" SHA256SUMS | sha256sum -c --quiet -)
+mv "$D/r8q-$DTB_VARIANT.dtb" "$D/r8q.dtb"
+
+/usr/local/sbin/s20fe-stage-update --keep-config "$D"
+
+if [ "$REBOOT" = 1 ]; then
+  echo "rebooting in 5 s to install it (Ctrl-C to postpone until the next reboot)"
+  sleep 5
+  systemctl reboot
+else
+  echo "it is installed on the next reboot"
+fi

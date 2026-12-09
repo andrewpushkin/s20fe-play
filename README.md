@@ -25,7 +25,7 @@ besides Docker. Flashing works from Linux, or from Windows through WSL2.
 | Power | battery held at 75–80 % while plugged in (adjustable), charge current capped at 1 A, suspend disabled |
 | Screen | text console that shows the IP address whenever the network changes |
 | Login | `ubuntu` / `ubuntu` (change it with `passwd`), SSH key or password |
-| Updates | `make update` replaces the system over the network. You don't need download mode or button presses. |
+| Updates | `cloudupdate` on the phone installs the latest GitHub CI build; `make update` installs your own build. No download mode or button presses. |
 
 **Not supported:** cellular modem, GPU acceleration, camera, audio. This is a headless server.
 
@@ -138,6 +138,27 @@ make update                 # over Wi-Fi or USB; the phone reboots by itself
 5. The previous system stays in `/.s20fe-old` until the next update.
 
 To push a new kernel without changing the rootfs, use `make deploy-kernel`.
+
+### From GitHub CI: `cloudupdate`
+
+Every push to this repository that changes the system is built by GitHub Actions
+(`.github/workflows/build.yml`, about an hour) and published as a
+[release](https://github.com/andrewpushkin/s20fe-play/releases). On the phone:
+
+```sh
+cloudupdate --check         # is a newer build available?
+cloudupdate                 # download it, check its checksums, install, reboot
+cloudupdate --no-reboot     # install on the next reboot instead
+```
+
+The CI build is generic. It contains no Wi-Fi password and no keys. `cloudupdate`
+therefore also keeps the phone's own settings: Wi-Fi, host name, time zone, locale,
+swap size, charge limit and SSH options. It also keeps everything `make update` keeps,
+including users and their group memberships.
+
+The command installs releases from the repository named in `/etc/s20fe/cloudupdate.conf`
+(`CLOUDUPDATE_REPO` in `config.env`). If you fork this project, CI in your fork builds
+releases that point at your fork.
 
 ## Battery charge limit
 

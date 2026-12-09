@@ -1,0 +1,51 @@
+#!/bin/sh
+# Stage a new system for installation on the next boot (used by `make update` on the
+# PC and by `cloudupdate` on the phone). Run as root.
+#
+#   s20fe-stage-update [--keep-config] DIR
+#
+# DIR holds rootfs.tar.zst, Image and r8q.dtb. The rootfs is unpacked into
+# /.s20fe-update/root next to the running system and the kernel + dtb go on the ESP
+# (the previous ones stay as *.bak). The initramfs swaps the trees on the next boot.
+#
+# --keep-config: the new rootfs is a generic build (GitHub CI), so also keep this
+# phone's own settings (Wi-Fi, host name, time zone, swap, charge limit, ssh options).
+set -eu
+KEEP_CONFIG=0
+[ "${1:-}" = --keep-config ] && { KEEP_CONFIG=1; shift; }
+D=${1:?usage: s20fe-stage-update [--keep-config] DIR}
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+for f in rootfs.tar.zst Image r8q.dtb; do [ -s "$D/$f" ] || { echo "missing $D/$f" >&2; exit 1; }; done
+
+echo "[stage] removing the system replaced by the previous update"
+rm -rf /.s20fe-old /.s20fe-update
+mkdir -p /.s20fe-update/root
+echo "[stage] unpacking the new rootfs"
+zstd -dc "$D/rootfs.tar.zst" | tar -C /.s20fe-update/root --numeric-owner --xattrs --xattrs-include='*' --acls -xpf -
+[ -x /.s20fe-update/root/usr/lib/systemd/systemd ] || { rm -rf /.s20fe-update; echo "the new rootfs has no systemd" >&2; exit 1; }
+
+if [ "$KEEP_CONFIG" = 1 ]; then
+  cat > /.s20fe-update/preserve-extra <<'EOF'
+etc/hostname
+etc/hosts
+etc/timezone
+etc/localtime
+etc/default/locale
+etc/netplan
+etc/systemd/network/10-r8q-wlan.link
+etc/ssh/sshd_config.d/10-s20fe.conf
+etc/modprobe.d/s20fe-charge-limit.conf
+etc/s20fe/swap.conf
+etc/s20fe/device.conf
+EOF
+fi
+
+echo "[stage] installing the kernel and dtb on the ESP"
+ls /boot/efi/EFI/BOOT/BOOTAA64.EFI >/dev/null    # triggers the ESP automount
+cp /boot/efi/EFI/BOOT/BOOTAA64.EFI /boot/efi/EFI/BOOT/BOOTAA64.EFI.bak
+cp /boot/efi/r8q.dtb /boot/efi/r8q.dtb.bak
+cp "$D/Image" /boot/efi/EFI/BOOT/BOOTAA64.EFI
+cp "$D/r8q.dtb" /boot/efi/r8q.dtb
+touch /.s20fe-update/READY
+sync
+echo "[stage] staged: it is installed on the next boot"

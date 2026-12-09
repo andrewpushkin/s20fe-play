@@ -123,7 +123,9 @@ echo "$PHONE_USER:$PHONE_PASSWORD" | in_root chpasswd
 in_root passwd -l root >/dev/null
 SSHD="$R/home/$PHONE_USER/.ssh"
 install -d -m700 "$SSHD"
-cat "$WORK/ssh/id_ed25519.pub" > "$SSHD/authorized_keys"
+: > "$SSHD/authorized_keys"
+# the project key (make config); absent in CI builds
+[ -f "$WORK/ssh/id_ed25519.pub" ] && cat "$WORK/ssh/id_ed25519.pub" >> "$SSHD/authorized_keys"
 if [ -n "${SSH_AUTHORIZED_KEYS_FILE:-}" ] && [ -f "/hostkeys/$(basename "$SSH_AUTHORIZED_KEYS_FILE")" ]; then
   cat "/hostkeys/$(basename "$SSH_AUTHORIZED_KEYS_FILE")" >> "$SSHD/authorized_keys"
 fi
@@ -194,7 +196,11 @@ cat > "$R/etc/modprobe.d/s20fe-charge-limit.conf" <<MOD
 options max77705_charger charge_end_threshold=$CL charge_start_threshold=$CR
 MOD
 
-# build stamp (lets `make update` confirm the new rootfs is the one running)
+# device settings and cloudupdate source
+echo "DTB_VARIANT=${DTB_VARIANT:-simpledrm}" > "$R/etc/s20fe/device.conf"
+echo "REPO=${CLOUDUPDATE_REPO:-andrewpushkin/s20fe-play}" > "$R/etc/s20fe/cloudupdate.conf"
+
+# build stamp (lets `make update` / cloudupdate tell which build is running)
 cat > "$R/etc/s20fe-release" <<REL
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 BUILD_GIT=$(git -C "$SRC" describe --always --dirty 2>/dev/null || echo unknown)
@@ -208,6 +214,7 @@ in_root apt-get clean
 rm -rf "$R/var/lib/apt/lists/"* "$R/tmp/"* "$R/root/.bash_history"
 
 umount_chroot; trap - EXIT
+cp "$R/etc/s20fe-release" "$OUTD/s20fe-release"
 log "packing rootfs"
 tar -C "$R" --numeric-owner --xattrs --xattrs-include='*' --acls -cf - . | zstd -q -T0 -10 -f -o "$OUTD/rootfs.tar.zst"
 rm -rf "$R"
