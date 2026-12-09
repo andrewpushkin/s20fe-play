@@ -20,7 +20,7 @@ besides Docker. Flashing works from Linux, or from Windows through WSL2.
 | OS | Ubuntu 26.04 LTS (arm64), minimal server install |
 | Kernel | Linux 7.3.5 mainline + [r8q-arch](https://github.com/sitsirK/r8q-arch) patches |
 | Storage | the whole `userdata` partition as `/` (about 106 GB on a 128 GB phone), grown on first boot |
-| Memory | 8 GB RAM plus a 2 GB swap file (`/swapfile`, size set by `SWAP_SIZE`) |
+| Memory | the phone's RAM (6 or 8 GB by model) plus a 2 GB swap file (`/swapfile`, size set by `SWAP_SIZE`) |
 | Network | Wi-Fi (QCA6390, joins your network at boot), USB Ethernet gadget (`172.16.42.1`) |
 | Power | battery and charger drivers loaded; charge current capped at 1 A for 24/7 use; suspend disabled |
 | Screen | text console that shows the IP address whenever the network changes |
