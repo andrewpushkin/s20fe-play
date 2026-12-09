@@ -22,7 +22,7 @@ besides Docker. Flashing works from Linux, or from Windows through WSL2.
 | Storage | the whole `userdata` partition as `/` (about 106 GB on a 128 GB phone), grown on first boot |
 | Memory | the phone's RAM (6 or 8 GB by model) plus a 2 GB swap file (`/swapfile`, size set by `SWAP_SIZE`) |
 | Network | Wi-Fi (QCA6390, joins your network at boot), USB Ethernet gadget (`172.16.42.1`) |
-| Power | battery and charger drivers loaded; charge current capped at 1 A for 24/7 use; suspend disabled |
+| Power | battery held at 75–80 % while plugged in (adjustable), charge current capped at 1 A, suspend disabled |
 | Screen | text console that shows the IP address whenever the network changes |
 | Login | `ubuntu` / `ubuntu` (change it with `passwd`), SSH key or password |
 | Updates | `make update` replaces the system over the network. You don't need download mode or button presses. |
@@ -139,6 +139,29 @@ make update                 # over Wi-Fi or USB; the phone reboots by itself
 
 To push a new kernel without changing the rootfs, use `make deploy-kernel`.
 
+## Battery charge limit
+
+A phone that is plugged in 24/7 lasts longer when its battery is not kept at 100 %.
+The kernel's charger driver (patched in `patches/`) has the standard Linux
+charge-threshold controls:
+
+```sh
+cd /sys/class/power_supply/max77705-charger
+cat charge_control_end_threshold              # 80: charging stops here
+cat charge_control_start_threshold            # 75: charging starts again here
+echo 90 | sudo tee charge_control_end_threshold    # change it now
+echo 100 | sudo tee charge_control_end_threshold   # no limit
+cat charge_behaviour                          # [auto] inhibit-charge = charging on
+```
+
+While charging is stopped, the phone runs from USB power. If the battery is above the
+limit (for example at 100 % after install), the input current is cut so the battery
+slowly drains down to it. The driver checks the battery once a minute.
+
+Changes made through sysfs last until the next reboot. To change the default, set
+`CHARGE_LIMIT` / `CHARGE_RESUME` in `config.env` and run `make build update`, or edit
+`/etc/modprobe.d/s20fe-charge-limit.conf` on the phone.
+
 ## Configuration (`config.env`)
 
 | Variable | Meaning |
@@ -147,6 +170,7 @@ To push a new kernel without changing the rootfs, use `make deploy-kernel`.
 | `PHONE_USER`, `PHONE_PASSWORD` | admin user, default `ubuntu` / `ubuntu` |
 | `TIMEZONE`, `LOCALE` | system time zone and locale |
 | `SWAP_SIZE` | swap file size, default `2G`; `0` = no swap |
+| `CHARGE_LIMIT`, `CHARGE_RESUME` | battery charge limit, default 80 % / 75 %; `100` = no limit |
 | `WIFI_SSID`, `WIFI_PASSWORD`, `WIFI_COUNTRY` | network the server joins |
 | `WIFI_MAC` | fixed Wi-Fi MAC (generated), so the DHCP address stays the same |
 | `SSH_AUTHORIZED_KEYS_FILE` | extra public key(s) to authorize |
@@ -194,6 +218,7 @@ Makefile              entry point
 versions.env          pinned upstream versions
 config/server.config  kernel config additions for a server (containers, netfilter, wireguard)
 initramfs/            update hook added to the r8q-arch initramfs
+patches/              kernel patches (MAX77705 charge limit)
 overlay/              files copied into the Ubuntu rootfs
 scripts/              build, flash, install and update steps
 windows/              USB bridge helper for WSL
@@ -210,4 +235,5 @@ windows/              USB bridge helper for WSL
 ## License
 
 [MIT](LICENSE), except `overlay/etc/systemd/system/r8q-battery.service`, which is adapted
-from r8q-arch and stays GPL-3.0. Downloaded components keep their own licenses.
+from r8q-arch and stays GPL-3.0, and the kernel patches in `patches/`, which are GPL-2.0
+like the kernel. Downloaded components keep their own licenses.

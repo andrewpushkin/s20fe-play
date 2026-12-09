@@ -184,6 +184,16 @@ if [ "${SWAP_SIZE:-2G}" != 0 ]; then
   in_root systemctl enable swapfile.swap >/dev/null 2>&1
 fi
 
+# battery charge limit: initial values for the max77705_charger thresholds
+# (changeable at runtime in /sys/class/power_supply/max77705-charger/)
+CL=${CHARGE_LIMIT:-80}; [ "$CL" -ge 1 ] && [ "$CL" -le 100 ] || CL=100
+CR=${CHARGE_RESUME:-$((CL - 5))}; [ "$CR" -lt "$CL" ] || CR=0
+cat > "$R/etc/modprobe.d/s20fe-charge-limit.conf" <<MOD
+# Stop charging at charge_end_threshold %, resume at charge_start_threshold %
+# (set from CHARGE_LIMIT / CHARGE_RESUME in config.env). 100 = no limit.
+options max77705_charger charge_end_threshold=$CL charge_start_threshold=$CR
+MOD
+
 # build stamp (lets `make update` confirm the new rootfs is the one running)
 cat > "$R/etc/s20fe-release" <<REL
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)

@@ -23,6 +23,14 @@ if [ ! -f "$KSRC/.r8q-patched" ]; then
   echo "$R8Q_ARCH_COMMIT" > "$KSRC/.r8q-patched"
 fi
 
+# This project's own kernel patches (patches/*.patch), each applied once.
+for p in "$SRC"/patches/*.patch; do
+  [ -e "$p" ] || continue
+  if patch -s -p1 -R -f --dry-run -d "$KSRC" < "$p" >/dev/null 2>&1; then continue; fi
+  log "applying $(basename "$p")"
+  patch -s -p1 -N -d "$KSRC" < "$p" || die "$(basename "$p") does not apply"
+done
+
 log "staging initramfs (r8q-arch init + static arm64 busybox)"
 rm -rf "$WORK/initramfs"
 mkdir -p "$WORK/initramfs"/{bin,dev,proc,sys,mnt/esp,newroot}

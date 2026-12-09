@@ -62,7 +62,7 @@ usb-status:
 
 # ---------- build (no phone needed) ----------
 kernel: $(OUT)/Image
-$(OUT)/Image: config/server.config versions.env scripts/build-kernel.sh initramfs/s20fe-update.sh
+$(OUT)/Image: config/server.config versions.env scripts/build-kernel.sh initramfs/s20fe-update.sh $(wildcard patches/*.patch)
 	@$(WORKDIRS)
 	$(RUN_USER) ./scripts/build-kernel.sh
 
