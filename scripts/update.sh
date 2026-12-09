@@ -21,7 +21,8 @@ done
 # sudo password on the phone (if you changed it there, pass SUDO_PASSWORD=...)
 PW="${SUDO_PASSWORD:-$PHONE_PASSWORD}"
 
-# pin one address for the whole run
+# pin one address for the upload (after the reboot any address will do)
+ASKED_IP="${PHONE_IP:-}"
 if [ -z "${PHONE_IP:-}" ]; then
   if ping -c1 -W1 172.16.42.1 >/dev/null 2>&1; then PHONE_IP=172.16.42.1
   elif [ -s "$HERE/work/phone-ip" ]; then PHONE_IP=$(cat "$HERE/work/phone-ip")
@@ -66,7 +67,8 @@ echo "[*] rebooting the phone"
 as_root '-c "systemd-run --quiet --on-active=2 systemctl reboot"'
 sleep 20
 for i in $(seq 1 36); do
-  if rel=$(timeout 10 "$HERE/scripts/ssh.sh" 'cat /etc/s20fe-release' 2>/dev/null); then
+  # USB networking needs `make net` again after a reboot, so let ssh.sh fall back to Wi-Fi
+  if rel=$(PHONE_IP="$ASKED_IP" timeout 10 "$HERE/scripts/ssh.sh" 'cat /etc/s20fe-release' 2>/dev/null); then
     echo "[+] phone is back with the new system:"; echo "$rel" | sed 's/^/    /'
     exit 0
   fi
