@@ -29,7 +29,7 @@ PKGS=(
   ubuntu-keyring apt-utils locales tzdata sudo ca-certificates
   openssh-server netplan.io wpasupplicant iw wireless-regdb rfkill
   iproute2 iputils-ping netbase curl wget avahi-daemon libnss-mdns
-  i2c-tools pciutils usbutils dosfstools e2fsprogs zstd
+  i2c-tools pciutils usbutils dosfstools e2fsprogs zstd lm-sensors
   nano vim-tiny less htop tmux bash-completion unattended-upgrades
 )
 R=/tmp/rootfs
