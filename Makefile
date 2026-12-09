@@ -22,7 +22,7 @@ TTY     := $(shell [ -t 0 ] && echo -t)
 
 DOCKER      = docker run --rm -i $(TTY) -v $(CURDIR):/src -w /src
 # build steps: unprivileged, as you
-RUN_USER    = $(DOCKER) -u $(UID_GID) -e HOME=/src/work/.home $(IMAGE)
+RUN_USER    = $(DOCKER) -u $(UID_GID) -e HOME=/src/work/.home -e KBUILD_QUIET $(IMAGE)
 # phone/USB/rootfs steps: root with access to host devices and kernel modules
 RUN_ROOT    = $(DOCKER) --privileged -v /dev:/dev -v /lib/modules:/lib/modules:ro \
               -v $(HOME)/.ssh:/hostkeys:ro -e HOST_UID=$(shell id -u) -e HOST_GID=$(shell id -g) \
