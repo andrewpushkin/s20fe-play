@@ -29,6 +29,10 @@ mkdir -p "$WORK/initramfs"/{bin,dev,proc,sys,mnt/esp,newroot}
 install -m755 /opt/arm64/busybox "$WORK/initramfs/bin/busybox"
 install -m755 "$R8Q/initramfs/init" "$WORK/initramfs/init"
 sed -i 's/r8q ARCH switch_root/r8q Ubuntu switch_root/; s/ARCH BOOT FAILED/UBUNTU BOOT FAILED/' "$WORK/initramfs/init"
+# s20fe: install a rootfs staged by `make update` right after userdata is mounted
+install -m644 "$SRC/initramfs/s20fe-update.sh" "$WORK/initramfs/s20fe-update.sh"
+sed -i '/^if \[ -z "\$REASON" \] && \[ ! -x \/newroot\/usr\/lib\/systemd\/systemd \]/i [ -z "$REASON" ] \&\& . /s20fe-update.sh' "$WORK/initramfs/init"
+grep -q '^\[ -z "\$REASON" \] && \. /s20fe-update.sh' "$WORK/initramfs/init" || die "could not hook s20fe-update into the initramfs init"
 cp "$R8Q/initramfs/irfs.devnodes" "$WORK/initramfs.devnodes"
 
 log "configuring (arm64 defconfig + r8q_bringup.config + server.config)"

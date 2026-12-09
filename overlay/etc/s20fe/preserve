@@ -1,0 +1,11 @@
+# Paths (relative to /, shell globs allowed) carried over from the running system
+# when `make update` installs a new rootfs. Everything else comes from the new build:
+# packages you installed with apt are NOT kept unless you list their data here or
+# add them to the build. Password hashes in /etc/shadow are always kept.
+home
+root
+srv
+etc/machine-id
+etc/ssh/ssh_host_*
+var/log/journal
+var/lib/systemd/timesync

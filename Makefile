@@ -10,6 +10,8 @@
 #   make net          set up the PC side of the USB network (Ubuntu booted)
 #   make ssh          log in to the phone
 #   make deploy-kernel  push a rebuilt kernel to the running phone
+#   make update       replace the running phone's Ubuntu with the new build over
+#                     ssh (rootfs + kernel; keeps /home, host keys, passwords)
 #
 # Everything except the USB bridge and ssh runs inside the builder container.
 
@@ -33,11 +35,11 @@ WORKDIRS    = mkdir -p work/out work/.home work/.adb
 OUT := work/out
 
 .PHONY: help all build image config usb usb-status info download flash flash-os images install net tether \
-        ssh wifi-ip deploy-kernel kernel uefi vbmeta rootfs shell clean distclean
+        ssh wifi-ip deploy-kernel update kernel uefi vbmeta rootfs shell clean distclean
 .DEFAULT_GOAL := help
 
 help:
-	@sed -n '2,14p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '2,16p' Makefile | sed 's/^# \{0,1\}//'
 
 all: build
 
@@ -60,7 +62,7 @@ usb-status:
 
 # ---------- build (no phone needed) ----------
 kernel: $(OUT)/Image
-$(OUT)/Image: config/server.config versions.env scripts/build-kernel.sh
+$(OUT)/Image: config/server.config versions.env scripts/build-kernel.sh initramfs/s20fe-update.sh
 	@$(WORKDIRS)
 	$(RUN_USER) ./scripts/build-kernel.sh
 
@@ -120,6 +122,9 @@ wifi-ip:
 
 deploy-kernel: $(OUT)/Image
 	./scripts/deploy-kernel.sh
+
+update: $(OUT)/rootfs.tar.zst $(OUT)/Image
+	./scripts/update.sh
 
 shell:
 	$(RUN_ROOT) bash

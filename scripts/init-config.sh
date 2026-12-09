@@ -11,7 +11,7 @@ setvar() {  # setvar NAME VALUE -- only fills it if currently empty
   [ -n "$cur" ] && return 0
   if grep -q "^$1=" "$CFG"; then sed -i "s|^$1=[^#]*|$1=$2   |" "$CFG"; else echo "$1=$2" >> "$CFG"; fi
 }
-setvar PHONE_PASSWORD "$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-16)"
+setvar PHONE_PASSWORD ubuntu
 tz="$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --value 2>/dev/null || true)"
 [ -n "$tz" ] && sed -i "s|^TIMEZONE=Etc/UTC|TIMEZONE=$tz|" "$CFG"
 setvar WIFI_MAC "$(printf '02:%02x:%02x:%02x:%02x:%02x' $((RANDOM%256)) $((RANDOM%256)) $((RANDOM%256)) $((RANDOM%256)) $((RANDOM%256)))"

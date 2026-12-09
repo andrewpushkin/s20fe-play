@@ -1,0 +1,41 @@
+#!/bin/sh
+# Show the phone's IPv4 addresses on the main screen (tty1) whenever they change:
+# after a Wi-Fi association + DHCP, a wired/USB Ethernet lease, or a lost link.
+# The same list goes into /etc/issue.d so the login prompt always shows it.
+set -u
+ISSUE=/etc/issue.d/90-s20fe-ip.issue
+TTY=/dev/tty1
+STATE=""
+
+describe() {  # describe IFACE -> human label
+  case "$1" in
+    wl*) ssid=$(iw dev "$1" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p')
+         echo "Wi-Fi${ssid:+ \"$ssid\"}" ;;
+    usb*) echo "USB cable" ;;
+    *)   echo "Ethernet" ;;
+  esac
+}
+
+show() {
+  now=$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print $2, a[1]}' | sort)
+  [ "$now" = "$STATE" ] && return 0
+  STATE=$now
+  lines=""
+  if [ -n "$now" ]; then
+    lines=$(echo "$now" | while read -r ifc ip; do
+      printf '  %-28s %-16s ssh %s@%s\n' "$(describe "$ifc") ($ifc)" "$ip" "${SSH_USER:-ubuntu}" "$ip"
+    done)
+  fi
+  mkdir -p "${ISSUE%/*}"
+  # agetty treats backslash as an escape: double any that came from an SSID
+  { echo "Network:"; echo "${lines:-  no network yet}" | sed 's/\\/\\\\/g'; echo; } > "$ISSUE.tmp" && mv "$ISSUE.tmp" "$ISSUE"
+  if [ -w "$TTY" ]; then
+    setterm --term linux --blank poke >"$TTY" <"$TTY" 2>/dev/null || true
+    { printf '\r\n*** %s  %s network changed ***\r\n' "$(date '+%H:%M:%S')" "$(hostname)"
+      echo "${lines:-  no network}" | sed 's/$/\r/'; } >"$TTY" 2>/dev/null || true
+  fi
+  agetty --reload 2>/dev/null || true
+}
+
+# Start the monitor first so no change between the first look and the loop is missed.
+ip -4 -o monitor address | { show; while read -r _; do show; done; }

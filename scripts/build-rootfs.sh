@@ -171,11 +171,19 @@ else
 fi
 
 # services
+sed -i "/^\[Service\]/a Environment=SSH_USER=$PHONE_USER" "$R/etc/systemd/system/s20fe-ip-notify.service"
 in_root systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon \
-  r8q-battery.service r8q-wifi.service r8q-usb-gadget.service >/dev/null 2>&1
+  r8q-battery.service r8q-wifi.service r8q-usb-gadget.service s20fe-ip-notify.service >/dev/null 2>&1
 in_root systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target \
   suspend-then-hibernate.target >/dev/null 2>&1
 mkdir -p "$R/var/log/journal"
+
+# build stamp (lets `make update` confirm the new rootfs is the one running)
+cat > "$R/etc/s20fe-release" <<REL
+BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+BUILD_GIT=$(git -C "$SRC" describe --always --dirty 2>/dev/null || echo unknown)
+KERNEL=$KREL
+REL
 
 # first-boot identity + cleanup
 : > "$R/etc/machine-id"

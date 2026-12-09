@@ -1,0 +1,11 @@
+[Unit]
+Description=Show IP addresses on the phone screen when they change
+After=systemd-networkd.service getty@tty1.service
+
+[Service]
+ExecStart=/usr/local/sbin/s20fe-ip-notify
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
