@@ -23,7 +23,7 @@ besides Docker. Flashing works from Linux, or from Windows through WSL2.
 | Memory | the phone's RAM (6 or 8 GB by model) plus a 2 GB swap file (`/swapfile`, size set by `SWAP_SIZE`) |
 | Network | Wi-Fi (QCA6390, joins your network at boot), USB Ethernet gadget (`172.16.42.1`) |
 | Power | battery held at 75–80 % while plugged in (adjustable), charge current capped at 1 A, suspend disabled |
-| Screen | text console that shows the IP address whenever the network changes |
+| Screen | text console that shows the IP address whenever the network changes; turns off after 1 min (AMOLED burn-in), on again by touch or any button |
 | Login | `ubuntu` / `ubuntu` (change it with `passwd`), SSH key or password |
 | Updates | `cloudupdate` on the phone installs the latest GitHub CI build; `make update` installs your own build. No download mode or button presses. |
 
@@ -221,6 +221,7 @@ Changes made through sysfs last until the next reboot. To change the default, se
 | `WIFI_MAC` | fixed Wi-Fi MAC (generated), so the DHCP address stays the same |
 | `SSH_AUTHORIZED_KEYS_FILE` | extra public key(s) to authorize |
 | `SSH_PASSWORD_AUTH` | allow password logins over SSH |
+| `SCREEN_OFF_MINUTES` | screen turns off after this many idle minutes, default `1`; `0` = never |
 | `DTB_VARIANT` | `simpledrm` (text console, recommended) or `msm` |
 
 `config.env` holds secrets and is git-ignored. Versions of the kernel, upstream projects

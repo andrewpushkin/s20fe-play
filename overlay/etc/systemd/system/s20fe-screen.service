@@ -1,0 +1,12 @@
+[Unit]
+Description=Screen off after a timeout, on again by touch or button (AMOLED burn-in)
+After=getty@tty1.service r8q-touch.service
+
+[Service]
+EnvironmentFile=-/etc/s20fe/screen.conf
+ExecStart=/usr/local/sbin/s20fe-screen
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

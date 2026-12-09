@@ -1,0 +1,16 @@
+[Unit]
+Description=r8q touchscreen (STM FTS5CU56A, or Zinitix ZT7650 on some units)
+# i2c-qcom-geni (r8q_force_fifo=1) is loaded by r8q-battery.service
+After=r8q-battery.service
+Wants=r8q-battery.service
+ConditionPathExists=!/sys/bus/i2c/drivers/fts5cu56a/5-0049
+ConditionPathExists=!/sys/bus/i2c/drivers/Zinitix-TS/5-0020
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-modprobe fts5cu56a
+ExecStart=-/bin/sh -c 'sleep 1; [ -e /sys/bus/i2c/drivers/fts5cu56a/5-0049 ] || modprobe zinitix'
+
+[Install]
+WantedBy=multi-user.target

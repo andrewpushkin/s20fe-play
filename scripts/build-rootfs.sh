@@ -173,10 +173,14 @@ fi
 # services
 sed -i "/^\[Service\]/a Environment=SSH_USER=$PHONE_USER" "$R/etc/systemd/system/s20fe-ip-notify.service"
 in_root systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon \
-  r8q-battery.service r8q-wifi.service r8q-usb-gadget.service s20fe-ip-notify.service >/dev/null 2>&1
+  r8q-battery.service r8q-wifi.service r8q-usb-gadget.service s20fe-ip-notify.service \
+  r8q-touch.service s20fe-screen.service >/dev/null 2>&1
 in_root systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target \
   suspend-then-hibernate.target >/dev/null 2>&1
 mkdir -p "$R/var/log/journal"
+
+# AMOLED: console off after SCREEN_OFF_MINUTES, on by touch / button (s20fe-screen)
+echo "SCREEN_OFF_MINUTES=${SCREEN_OFF_MINUTES:-1}" > "$R/etc/s20fe/screen.conf"
 
 # swap file (created on first boot by s20fe-mkswap.service)
 if [ "${SWAP_SIZE:-2G}" != 0 ]; then

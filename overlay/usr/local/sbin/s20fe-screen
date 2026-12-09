@@ -1,0 +1,63 @@
+#!/usr/bin/python3
+"""Turn the console screen off after SCREEN_OFF_MINUTES without input, and back on
+when the touchscreen is touched or any button is pressed.
+
+The AMOLED panel shows the text console. A blanked console is black, and black
+AMOLED pixels are off, so a static login screen cannot burn in. The kernel blanks
+the console on its own timer and wakes it on keyboard input only (buttons count),
+so this watches every input device (the touchscreen too) and unblanks the console
+(ESC [ 13 ]) on any event.
+"""
+import glob, os, select, time
+
+TTY = "/dev/tty1"
+minutes = int(os.environ.get("SCREEN_OFF_MINUTES", "1"))
+
+
+def console(seq):
+    try:
+        with open(TTY, "w") as t:
+            t.write(seq)
+    except OSError:
+        pass
+
+
+# ESC [ 9 ; n ]: blank after n minutes (0 = never)
+console(f"\033[9;{minutes}]")
+print(f"screen turns off after {minutes} min without input" if minutes else "screen blanking off", flush=True)
+
+devices = {}          # path -> fd
+last_poke = 0.0
+last_scan = 0.0
+poll = select.poll()
+
+while True:
+    now = time.monotonic()
+    if now - last_scan > 10:            # input devices can appear later (touch driver)
+        last_scan = now
+        for path in glob.glob("/dev/input/event*"):
+            if path not in devices:
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                except OSError:
+                    continue
+                devices[path] = fd
+                poll.register(fd, select.POLLIN)
+    for fd, ev in poll.poll(10000):
+        if ev & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+            poll.unregister(fd)
+            os.close(fd)
+            for p, f in list(devices.items()):
+                if f == fd:
+                    del devices[p]
+            continue
+        try:
+            while os.read(fd, 4096):    # drain this burst of events
+                pass
+        except BlockingIOError:
+            pass
+        except OSError:
+            continue
+        if time.monotonic() - last_poke > 1:
+            last_poke = time.monotonic()
+            console("\033[13]")         # ESC [ 13 ]: unblank, restarts the timer
