@@ -37,6 +37,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Heimdall (Grimler fork). 2.2.2+ is needed for 2020+ Samsung bootloaders; Ubuntu ships 2.1.
 RUN apt-get update && apt-get install -y --no-install-recommends cmake libusb-1.0-0-dev zlib1g-dev pkg-config \
  && git clone --depth 1 -b ${HEIMDALL_REF} https://git.sr.ht/~grimler/Heimdall /tmp/heimdall \
+ # Over usbipd (Windows->WSL) the 100 ms timeout for zero-length packets between 30 MiB
+ # sequences is too short while the phone writes to flash; give them 5 s.
+ && sed -i 's/kDefaultTimeoutEmptyTransfer = 100/kDefaultTimeoutEmptyTransfer = 5000/' /tmp/heimdall/heimdall/source/BridgeManager.h \
+ && grep -q 'kDefaultTimeoutEmptyTransfer = 5000' /tmp/heimdall/heimdall/source/BridgeManager.h \
  && cmake -S /tmp/heimdall -B /tmp/heimdall/build -DCMAKE_BUILD_TYPE=Release -DDISABLE_FRONTEND=ON \
  && cmake --build /tmp/heimdall/build -j"$(nproc)" \
  && install -m755 /tmp/heimdall/build/bin/heimdall /usr/local/bin/heimdall \
@@ -63,6 +67,10 @@ RUN f=$(dpkg -L busybox-static:arm64 | grep -E '/bin/busybox$' | head -1); \
 # (Mu-Silicium fetches nasm/iasl through NuGet over HTTPS.)
 RUN mkdir -p /usr/share/.mono/new-certs/Trust \
  && cp -L /etc/ssl/certs/*.[0-9] /usr/share/.mono/new-certs/Trust/
+
+# img2simg: Android sparse images, so download mode can write the OS partitions directly.
+RUN apt-get update && apt-get install -y --no-install-recommends android-sdk-libsparse-utils \
+ && rm -rf /var/lib/apt/lists/*
 
 ENV LANG=en_US.UTF-8 CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu- PATH=/opt/venv/bin:$PATH
 WORKDIR /src

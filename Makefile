@@ -5,7 +5,8 @@
 #   make info         check model / bootloader state over adb (Android, USB debugging on)
 #   make download     reboot Android into download mode
 #   make flash        flash vbmeta + UEFI (phone in download mode)
-#   make install      ERASE userdata/cache, install kernel + Ubuntu (phone in UEFI mass storage)
+#   make flash-os     ERASE userdata/cache, write kernel + Ubuntu (phone in download mode)
+#   make install      same, alternative path via the UEFI's mass-storage mode
 #   make net          set up the PC side of the USB network (Ubuntu booted)
 #   make ssh          log in to the phone
 #   make deploy-kernel  push a rebuilt kernel to the running phone
@@ -31,16 +32,16 @@ WORKDIRS    = mkdir -p work/out work/.home work/.adb
 
 OUT := work/out
 
-.PHONY: help all build image config usb usb-status info download flash install net tether \
+.PHONY: help all build image config usb usb-status info download flash flash-os images install net tether \
         ssh wifi-ip deploy-kernel kernel uefi vbmeta rootfs shell clean distclean
 .DEFAULT_GOAL := help
 
 help:
-	@sed -n '2,13p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '2,14p' Makefile | sed 's/^# \{0,1\}//'
 
 all: build
 
-build: image config kernel uefi vbmeta rootfs
+build: image config kernel uefi vbmeta rootfs images
 	@ls -lh $(OUT)
 
 # ---------- host / windows ----------
@@ -78,6 +79,11 @@ $(OUT)/rootfs.tar.zst: $(OUT)/Image config.env scripts/build-rootfs.sh $(shell f
 	@$(WORKDIRS)
 	$(RUN_ROOT) ./scripts/build-rootfs.sh; rc=$$?; $(FIXOWN); exit $$rc
 
+images: $(OUT)/userdata.simg
+$(OUT)/userdata.simg: $(OUT)/rootfs.tar.zst $(OUT)/Image scripts/make-images.sh
+	@$(WORKDIRS)
+	$(RUN_ROOT) ./scripts/make-images.sh; rc=$$?; $(FIXOWN); exit $$rc
+
 # ---------- phone ----------
 info:
 	@$(WORKDIRS)
@@ -90,6 +96,10 @@ download:
 flash: $(OUT)/vbmeta.img $(OUT)/Mu-r8q.img
 	@$(WORKDIRS)
 	$(RUN_ROOT) ./scripts/flash.sh; rc=$$?; $(FIXOWN); exit $$rc
+
+flash-os: $(OUT)/userdata.simg
+	@$(WORKDIRS)
+	$(RUN_ROOT) ./scripts/flash-os.sh; rc=$$?; $(FIXOWN); exit $$rc
 
 install: $(OUT)/Image $(OUT)/rootfs.tar.zst
 	@$(WORKDIRS)

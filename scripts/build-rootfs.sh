@@ -9,8 +9,8 @@ KREL="$(cat "$OUTD/kernel.release")"
 
 # qemu-aarch64 for the arm64 chroot. F flag = the interpreter is opened now, so it
 # also works inside the chroot. Registered in the (WSL) kernel until it reboots.
+[ -e /proc/sys/fs/binfmt_misc/register ] || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
 if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
-  [ -e /proc/sys/fs/binfmt_misc/register ] || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
   QEMU="$(command -v qemu-aarch64-static || command -v qemu-aarch64)"
   file -L "$QEMU" | grep -q 'static' || die "$QEMU is not static"
   # The \x escapes must reach the kernel as literal text (it decodes them itself).
@@ -90,7 +90,7 @@ cat > "$R/etc/hosts" <<HOSTS
 HOSTS
 cat > "$R/etc/fstab" <<FSTAB
 # <fs>            <mount>    <type> <options>                                  <dump> <pass>
-PARTLABEL=userdata /          ext4  defaults,noatime,errors=remount-ro          0 1
+PARTLABEL=userdata /          ext4  defaults,noatime,errors=remount-ro,x-systemd.growfs 0 1
 PARTLABEL=cache    /boot/efi  vfat  umask=0077,noauto,nofail,x-systemd.automount 0 0
 FSTAB
 mkdir -p "$R/boot/efi"
