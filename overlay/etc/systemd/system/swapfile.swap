@@ -1,0 +1,10 @@
+[Unit]
+Description=Swap file (size: SWAP_SIZE in config.env, /etc/s20fe/swap.conf)
+Requires=s20fe-mkswap.service
+After=s20fe-mkswap.service
+
+[Swap]
+What=/swapfile
+
+[Install]
+WantedBy=swap.target

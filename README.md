@@ -20,6 +20,7 @@ besides Docker. Flashing works from Linux, or from Windows through WSL2.
 | OS | Ubuntu 26.04 LTS (arm64), minimal server install |
 | Kernel | Linux 7.3.5 mainline + [r8q-arch](https://github.com/sitsirK/r8q-arch) patches |
 | Storage | the whole `userdata` partition as `/` (about 106 GB on a 128 GB phone), grown on first boot |
+| Memory | 8 GB RAM plus a 2 GB swap file (`/swapfile`, size set by `SWAP_SIZE`) |
 | Network | Wi-Fi (QCA6390, joins your network at boot), USB Ethernet gadget (`172.16.42.1`) |
 | Power | battery and charger drivers loaded; charge current capped at 1 A for 24/7 use; suspend disabled |
 | Screen | text console that shows the IP address whenever the network changes |
@@ -131,7 +132,7 @@ make update                 # over Wi-Fi or USB; the phone reboots by itself
    - If the power fails mid-swap, it resumes on the next boot.
    - If a step fails, it puts the old system back.
 3. These are kept: `/home`, `/root`, `/srv`, the SSH host keys, the machine ID (so the
-   router gives the same IP), logs, and every password. Add more paths in
+   router gives the same IP), logs, the swap file, and every password. Add more paths in
    `/etc/s20fe/preserve` on the phone.
 4. Packages you installed with `apt` are **not** kept. Add them to the build instead.
 5. The previous system stays in `/.s20fe-old` until the next update.
@@ -145,6 +146,7 @@ To push a new kernel without changing the rootfs, use `make deploy-kernel`.
 | `PHONE_HOSTNAME` | host name (also `<name>.local` via mDNS) |
 | `PHONE_USER`, `PHONE_PASSWORD` | admin user, default `ubuntu` / `ubuntu` |
 | `TIMEZONE`, `LOCALE` | system time zone and locale |
+| `SWAP_SIZE` | swap file size, default `2G`; `0` = no swap |
 | `WIFI_SSID`, `WIFI_PASSWORD`, `WIFI_COUNTRY` | network the server joins |
 | `WIFI_MAC` | fixed Wi-Fi MAC (generated), so the DHCP address stays the same |
 | `SSH_AUTHORIZED_KEYS_FILE` | extra public key(s) to authorize |

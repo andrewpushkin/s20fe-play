@@ -9,3 +9,4 @@ etc/machine-id
 etc/ssh/ssh_host_*
 var/log/journal
 var/lib/systemd/timesync
+swapfile

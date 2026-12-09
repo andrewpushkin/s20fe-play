@@ -178,6 +178,12 @@ in_root systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep
   suspend-then-hibernate.target >/dev/null 2>&1
 mkdir -p "$R/var/log/journal"
 
+# swap file (created on first boot by s20fe-mkswap.service)
+if [ "${SWAP_SIZE:-2G}" != 0 ]; then
+  echo "SWAP_SIZE=${SWAP_SIZE:-2G}" > "$R/etc/s20fe/swap.conf"
+  in_root systemctl enable swapfile.swap >/dev/null 2>&1
+fi
+
 # build stamp (lets `make update` confirm the new rootfs is the one running)
 cat > "$R/etc/s20fe-release" <<REL
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
