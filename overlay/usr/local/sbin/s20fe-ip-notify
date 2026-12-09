@@ -30,7 +30,7 @@ show() {
   # agetty treats backslash as an escape: double any that came from an SSID
   { echo "Network:"; echo "${lines:-  no network yet}" | sed 's/\\/\\\\/g'; echo; } > "$ISSUE.tmp" && mv "$ISSUE.tmp" "$ISSUE"
   if [ -w "$TTY" ]; then
-    setterm --term linux --blank poke >"$TTY" <"$TTY" 2>/dev/null || true
+    touch /run/s20fe-screen.wake   # s20fe-screen turns the screen on to show it
     { printf '\r\n*** %s  %s network changed ***\r\n' "$(date '+%H:%M:%S')" "$(hostname)"
       echo "${lines:-  no network}" | sed 's/$/\r/'; } >"$TTY" 2>/dev/null || true
   fi
