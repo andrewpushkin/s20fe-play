@@ -7,6 +7,8 @@ OUTD=$WORK/out
 # shellcheck disable=SC1091
 . "$SRC/versions.env"
 if [ -f "$SRC/config.env" ]; then set -a; . "$SRC/config.env"; set +a; fi
+# root containers read repos owned by the host user
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"
 R8Q=$WORK/r8q-arch
 KSRC=$WORK/linux-$KERNEL_VERSION
 KOUT=$WORK/kbuild

@@ -13,8 +13,14 @@ if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
   [ -e /proc/sys/fs/binfmt_misc/register ] || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
   QEMU="$(command -v qemu-aarch64-static || command -v qemu-aarch64)"
   file -L "$QEMU" | grep -q 'static' || die "$QEMU is not static"
-  printf ':qemu-aarch64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:%s:F\n' "$QEMU" \
-    > /proc/sys/fs/binfmt_misc/register
+  # The \x escapes must reach the kernel as literal text (it decodes them itself).
+  # Never let printf/echo -e expand them: a \x00 would truncate the magic, the entry
+  # would then match EVERY 64-bit ELF (qemu included) and all exec()s fail with ELOOP.
+  REG=':qemu-aarch64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:'"$QEMU"':F'
+  printf '%s\n' "$REG" > /proc/sys/fs/binfmt_misc/register
+  # sanity: the entry must be for aarch64 only (e_machine 0xb7)
+  grep -q '^magic 7f454c460201010000000000000000000200b700$' /proc/sys/fs/binfmt_misc/qemu-aarch64 \
+    || { echo -1 > /proc/sys/fs/binfmt_misc/qemu-aarch64; die "binfmt registration malformed, removed"; }
   log "registered qemu-aarch64 binfmt"
 fi
 
