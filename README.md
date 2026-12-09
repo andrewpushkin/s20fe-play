@@ -1,0 +1,211 @@
+# Galaxy S20 FE 5G → Ubuntu home server
+
+Turn an old **Samsung Galaxy S20 FE 5G (Snapdragon, SM-G781B, codename r8q)** into a
+small, always-on **Ubuntu 26.04 LTS server**. Android is gone: the phone boots a
+mainline Linux kernel straight into Ubuntu and joins your Wi-Fi. You manage it over SSH.
+
+The build runs in Docker with one `make` command, so you install nothing on your PC
+besides Docker. Flashing works from Linux, or from Windows through WSL2.
+
+> **Read this first**
+> - Unlocking the bootloader **erases the phone** and permanently trips Samsung Knox.
+> - Only the **Snapdragon** model is supported. Exynos S20 FE phones (SM-G780F) are a
+>   different device. US carrier models (SM-G781U) usually cannot be unlocked.
+> - It worked on one SM-G781B. You could brick your phone. You do this at your own risk.
+
+## What you get
+
+| | |
+|---|---|
+| OS | Ubuntu 26.04 LTS (arm64), minimal server install |
+| Kernel | Linux 7.3.5 mainline + [r8q-arch](https://github.com/sitsirK/r8q-arch) patches |
+| Storage | the whole `userdata` partition as `/` (about 106 GB on a 128 GB phone), grown on first boot |
+| Network | Wi-Fi (QCA6390, joins your network at boot), USB Ethernet gadget (`172.16.42.1`) |
+| Power | battery and charger drivers loaded; charge current capped at 1 A for 24/7 use; suspend disabled |
+| Screen | text console that shows the IP address whenever the network changes |
+| Login | `ubuntu` / `ubuntu` (change it with `passwd`), SSH key or password |
+| Updates | `make update` replaces the system over the network. You don't need download mode or button presses. |
+
+**Not supported:** cellular modem, GPU acceleration, camera, audio. This is a headless server.
+
+## How it boots
+
+```
+Samsung bootloader ─► BOOT: Mu-Silicium UEFI ─► ESP (cache partition, FAT32):
+    EFI/BOOT/BOOTAA64.EFI = Linux kernel with a small built-in initramfs, r8q.dtb
+        └─► userdata partition (ext4) = Ubuntu root filesystem ─► systemd
+```
+
+`vbmeta` is replaced by an image that turns off verification, so the bootloader runs the UEFI.
+
+## Requirements
+
+- A PC running Linux, or Windows 10/11 with **WSL2**.
+- **Docker** (Docker Desktop with WSL integration on Windows).
+- On Windows: [usbipd-win](https://github.com/dorssel/usbipd-win), which passes the phone's USB through to WSL.
+- About 30 GB of free disk space and a USB-C data cable.
+- Your Wi-Fi name and password.
+
+## Install
+
+### 1. Build everything (no phone needed)
+
+```sh
+git clone https://github.com/andrewpushkin/s20fe-play.git
+cd s20fe-play
+make config                 # creates config.env; set WIFI_SSID / WIFI_PASSWORD / TIMEZONE in it
+make build                  # docker image, kernel, UEFI, vbmeta, Ubuntu rootfs, flash images
+```
+
+The first build takes a while. After that, only what changed is rebuilt.
+
+### 2. Unlock the bootloader (on the phone)
+
+1. In Android, enable **Developer options → OEM unlocking**. The phone may need to be
+   online for a while before this option appears.
+2. Power the phone off. Hold **Volume Up + Volume Down** and plug in the USB cable.
+3. On the blue warning screen, **long-press Volume Up**, then press Volume Up again to confirm.
+   The phone wipes itself and reboots into Android. Skip the setup screens.
+
+> Once the phone is unlocked, **never long-press Volume Up on that warning screen
+> again**. Doing so re-locks the bootloader, and a locked phone will not boot this system.
+
+### 3. Flash the UEFI
+
+On Windows/WSL only, first start the USB bridge with `make usb`. It shows one admin prompt;
+keep its window open.
+
+```sh
+make download               # Android → download mode (needs USB debugging), or use the buttons below
+make flash                  # writes vbmeta + UEFI to the phone
+```
+
+To enter **download mode with the buttons**, keep the cable plugged in to the PC:
+1. Hold **Volume Down + Side** for about 7 s until the screen goes off.
+2. Immediately hold **Volume Up + Volume Down**.
+3. On the warning screen, **short-press** Volume Up.
+
+### 4. Flash Ubuntu
+
+After `make flash`, Android no longer starts. Put the phone into download mode again with
+the buttons, then run:
+
+```sh
+make flash-os               # ERASES userdata + cache, writes the ESP and the Ubuntu image
+```
+
+- The phone may say *"An error has occurred while updating the device software"*. This
+  screen still accepts a flash, so just run the command again.
+- After flashing, the phone may open **Android Recovery** once. Choose
+  **Reboot system now**. Do **not** wipe anything.
+
+Ubuntu then boots. The screen shows a login prompt with the phone's IP address.
+
+### 5. Connect
+
+```sh
+ssh ubuntu@<ip shown on the phone's screen>     # password: ubuntu
+make ssh                                        # same, using the project's key
+```
+
+Without Wi-Fi, connect over the USB cable: `make net` sets up the PC side, then
+`ssh ubuntu@172.16.42.1`.
+
+Change the password with `passwd`. To keep the IP fixed, reserve it in your router for the
+phone's Wi-Fi MAC address (`WIFI_MAC` in `config.env`, which stays the same across reboots).
+
+## Updating the phone
+
+Change something (packages in `scripts/build-rootfs.sh`, files in `overlay/`, kernel
+config, Wi-Fi settings), then:
+
+```sh
+make build
+make update                 # over Wi-Fi or USB; the phone reboots by itself
+```
+
+1. `make update` uploads the new root filesystem and kernel and unpacks them next to the
+   running system.
+2. It reboots the phone. The swap happens at startup, before Ubuntu itself loads.
+   - The swap is a series of file renames, so it takes seconds.
+   - If the power fails mid-swap, it resumes on the next boot.
+   - If a step fails, it puts the old system back.
+3. These are kept: `/home`, `/root`, `/srv`, the SSH host keys, the machine ID (so the
+   router gives the same IP), logs, and every password. Add more paths in
+   `/etc/s20fe/preserve` on the phone.
+4. Packages you installed with `apt` are **not** kept. Add them to the build instead.
+5. The previous system stays in `/.s20fe-old` until the next update.
+
+To push a new kernel without changing the rootfs, use `make deploy-kernel`.
+
+## Configuration (`config.env`)
+
+| Variable | Meaning |
+|---|---|
+| `PHONE_HOSTNAME` | host name (also `<name>.local` via mDNS) |
+| `PHONE_USER`, `PHONE_PASSWORD` | admin user, default `ubuntu` / `ubuntu` |
+| `TIMEZONE`, `LOCALE` | system time zone and locale |
+| `WIFI_SSID`, `WIFI_PASSWORD`, `WIFI_COUNTRY` | network the server joins |
+| `WIFI_MAC` | fixed Wi-Fi MAC (generated), so the DHCP address stays the same |
+| `SSH_AUTHORIZED_KEYS_FILE` | extra public key(s) to authorize |
+| `SSH_PASSWORD_AUTH` | allow password logins over SSH |
+| `DTB_VARIANT` | `simpledrm` (text console, recommended) or `msm` |
+
+`config.env` holds secrets and is git-ignored. Versions of the kernel, upstream projects
+and Ubuntu are pinned in `versions.env`.
+
+## All make targets
+
+```
+make help           list targets
+make config         create config.env with defaults and an SSH key
+make build          docker image + kernel + UEFI + vbmeta + rootfs + images
+make usb            Windows/WSL: forward the phone's USB into WSL
+make info           check the model and bootloader state over adb
+make download       reboot Android into download mode
+make flash          write vbmeta + UEFI            (download mode)
+make flash-os       write ESP + Ubuntu, erasing userdata (download mode)
+make net            PC side of the USB network     (make tether adds NAT)
+make ssh            log in (CMD='...' runs one command)
+make wifi-ip        save the phone's Wi-Fi IP for make ssh
+make update         replace the running system with the new build
+make deploy-kernel  push only a new kernel
+make shell          shell in the build container
+make clean          remove build outputs
+```
+
+## Troubleshooting
+
+- **"Custom Binary (vbmeta) Blocked By OEM Lock"**: the bootloader is still locked. Go back to step 2.
+- **The PC doesn't see the phone after a reboot**: unplug and replug the cable. On WSL,
+  check that the `make usb` window is still running.
+- **"Failed to Find an Operating System" boot loop**: the UEFI is installed but Ubuntu isn't. Run step 4.
+- **Wi-Fi doesn't connect**: check `WIFI_*` in `config.env`, then `make build update` over USB.
+  On the phone, run `networkctl status wlan0` and `journalctl -u systemd-networkd`.
+- **Boot logs**: the initramfs writes its logs to `logs/` on the ESP (`/boot/efi/logs`).
+
+## Repository layout
+
+```
+Dockerfile            build environment (cross compilers, heimdall, mmdebstrap, edk2 tools, ...)
+Makefile              entry point
+versions.env          pinned upstream versions
+config/server.config  kernel config additions for a server (containers, netfilter, wireguard)
+initramfs/            update hook added to the r8q-arch initramfs
+overlay/              files copied into the Ubuntu rootfs
+scripts/              build, flash, install and update steps
+windows/              USB bridge helper for WSL
+```
+
+## Credits
+
+- [sitsirK/r8q-arch](https://github.com/sitsirK/r8q-arch): mainline kernel patches, device
+  tree, initramfs and device services for the r8q. Most of the hardware support comes from this project.
+- [sitsirK/Mu-Silicium](https://github.com/sitsirK/Mu-Silicium): UEFI firmware for the phone.
+- [Heimdall](https://git.sr.ht/~grimler/Heimdall): Samsung download-mode flashing.
+- Ubuntu, the Linux kernel and linux-firmware.
+
+## License
+
+[MIT](LICENSE), except `overlay/etc/systemd/system/r8q-battery.service`, which is adapted
+from r8q-arch and stays GPL-3.0. Downloaded components keep their own licenses.
