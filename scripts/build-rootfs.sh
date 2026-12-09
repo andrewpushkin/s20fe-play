@@ -129,7 +129,7 @@ if [ -n "${SSH_AUTHORIZED_KEYS_FILE:-}" ] && [ -f "/hostkeys/$(basename "$SSH_AU
 fi
 chmod 600 "$SSHD/authorized_keys"
 in_root chown -R "$PHONE_USER:$PHONE_USER" "/home/$PHONE_USER/.ssh"
-echo "PasswordAuthentication ${SSH_PASSWORD_AUTH:-yes}" >> "$R/etc/ssh/sshd_config.d/10-s20fe.conf"
+printf "PasswordAuthentication %s\nKbdInteractiveAuthentication %s\n" "${SSH_PASSWORD_AUTH:-yes}" "${SSH_PASSWORD_AUTH:-yes}" >> "$R/etc/ssh/sshd_config.d/10-s20fe.conf"
 # fresh host keys for this build
 rm -f "$R"/etc/ssh/ssh_host_*
 in_root ssh-keygen -A >/dev/null
