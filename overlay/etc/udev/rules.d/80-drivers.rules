@@ -1,0 +1,10 @@
+# r8q: overrides /usr/lib/udev/rules.d/80-drivers.rules and so turns OFF udev's
+# module auto-loading (cold-plug) on this phone.
+#
+# Cold-plugging the full module tree hard-resets the SM8250 here (qcom_wdt takes over
+# the firmware-armed watchdog and nobody pets it; remoteproc cold-plug is lethal too),
+# and Wi-Fi/battery modules race each other on the geni I2C bus. Everything needed to
+# boot is built into the kernel; the r8q-*.service units load the rest in order.
+#
+# Modules the kernel itself asks for (filesystems, netfilter, overlay, wireguard, ...)
+# still load on demand through request_module().

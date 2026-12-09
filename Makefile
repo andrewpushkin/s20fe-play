@@ -1,0 +1,122 @@
+# Galaxy S20 FE 5G (Snapdragon, r8q) -> Ubuntu 26.04 home server.
+#
+#   make usb          start the Windows->WSL USB bridge (one UAC prompt; keep its window open)
+#   make build        docker image + kernel + UEFI + vbmeta + Ubuntu rootfs (no phone needed)
+#   make info         check model / bootloader state over adb (Android, USB debugging on)
+#   make download     reboot Android into download mode
+#   make flash        flash vbmeta + UEFI (phone in download mode)
+#   make install      ERASE userdata/cache, install kernel + Ubuntu (phone in UEFI mass storage)
+#   make net          set up the PC side of the USB network (Ubuntu booted)
+#   make ssh          log in to the phone
+#   make deploy-kernel  push a rebuilt kernel to the running phone
+#
+# Everything except the USB bridge and ssh runs inside the builder container.
+
+SHELL   := /bin/bash
+IMAGE   ?= s20fe-builder
+UID_GID := $(shell id -u):$(shell id -g)
+TTY     := $(shell [ -t 0 ] && echo -t)
+
+DOCKER      = docker run --rm -i $(TTY) -v $(CURDIR):/src -w /src
+# build steps: unprivileged, as you
+RUN_USER    = $(DOCKER) -u $(UID_GID) -e HOME=/src/work/.home $(IMAGE)
+# phone/USB/rootfs steps: root with access to host devices and kernel modules
+RUN_ROOT    = $(DOCKER) --privileged -v /dev:/dev -v /lib/modules:/lib/modules:ro \
+              -v $(HOME)/.ssh:/hostkeys:ro -e HOST_UID=$(shell id -u) -e HOST_GID=$(shell id -g) \
+              -e CONFIRM $(IMAGE)
+RUN_NET     = $(DOCKER) --privileged --net=host -v /lib/modules:/lib/modules:ro $(IMAGE)
+# hand files created by root containers back to you
+FIXOWN      = docker run --rm -v $(CURDIR):/src $(IMAGE) chown -R $(UID_GID) /src/work
+WORKDIRS    = mkdir -p work/out work/.home work/.adb
+
+OUT := work/out
+
+.PHONY: help all build image config usb usb-status info download flash install net tether \
+        ssh wifi-ip deploy-kernel kernel uefi vbmeta rootfs shell clean distclean
+.DEFAULT_GOAL := help
+
+help:
+	@sed -n '2,13p' Makefile | sed 's/^# \{0,1\}//'
+
+all: build
+
+build: image config kernel uefi vbmeta rootfs
+	@ls -lh $(OUT)
+
+# ---------- host / windows ----------
+image:
+	docker build -t $(IMAGE) .
+
+config: config.env
+config.env: config.env.example
+	./scripts/init-config.sh
+
+usb:
+	./scripts/usb-helper.sh
+
+usb-status:
+	@./scripts/usb-status.sh
+
+# ---------- build (no phone needed) ----------
+kernel: $(OUT)/Image
+$(OUT)/Image: config/server.config versions.env scripts/build-kernel.sh
+	@$(WORKDIRS)
+	$(RUN_USER) ./scripts/build-kernel.sh
+
+uefi: $(OUT)/Mu-r8q.img
+$(OUT)/Mu-r8q.img: versions.env scripts/build-uefi.sh
+	@$(WORKDIRS)
+	$(RUN_USER) ./scripts/build-uefi.sh
+
+vbmeta: $(OUT)/vbmeta.img
+$(OUT)/vbmeta.img:
+	@$(WORKDIRS)
+	$(RUN_USER) ./scripts/make-vbmeta.sh
+
+rootfs: $(OUT)/rootfs.tar.zst
+$(OUT)/rootfs.tar.zst: $(OUT)/Image config.env scripts/build-rootfs.sh $(shell find overlay -type f)
+	@$(WORKDIRS)
+	$(RUN_ROOT) ./scripts/build-rootfs.sh; rc=$$?; $(FIXOWN); exit $$rc
+
+# ---------- phone ----------
+info:
+	@$(WORKDIRS)
+	$(RUN_ROOT) ./scripts/phone-info.sh; rc=$$?; $(FIXOWN); exit $$rc
+
+download:
+	@$(WORKDIRS)
+	$(RUN_ROOT) bash -c 'HOME=/src/work/.adb adb reboot download'; rc=$$?; $(FIXOWN); exit $$rc
+
+flash: $(OUT)/vbmeta.img $(OUT)/Mu-r8q.img
+	@$(WORKDIRS)
+	$(RUN_ROOT) ./scripts/flash.sh; rc=$$?; $(FIXOWN); exit $$rc
+
+install: $(OUT)/Image $(OUT)/rootfs.tar.zst
+	@$(WORKDIRS)
+	$(RUN_ROOT) ./scripts/install.sh; rc=$$?; $(FIXOWN); exit $$rc
+
+net:
+	$(RUN_NET) ./scripts/host-net.sh
+
+tether:
+	$(RUN_NET) ./scripts/host-net.sh tether
+
+ssh:
+	@./scripts/ssh.sh $(CMD)
+
+# remember the phone's Wi-Fi address (asked over USB) for later `make ssh`
+wifi-ip:
+	@./scripts/ssh.sh "ip -4 -o addr show wlan0 | awk '{print \$$4}' | cut -d/ -f1" | tee work/phone-ip
+
+deploy-kernel: $(OUT)/Image
+	./scripts/deploy-kernel.sh
+
+shell:
+	$(RUN_ROOT) bash
+
+# ---------- cleanup ----------
+clean:
+	$(RUN_ROOT) rm -rf /src/work/out /src/work/kbuild /src/work/modules /src/work/initramfs
+
+distclean:
+	$(RUN_ROOT) rm -rf /src/work

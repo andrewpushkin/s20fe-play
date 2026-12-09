@@ -1,0 +1,25 @@
+[Unit]
+Description=r8q: geni I2C + MAX77705 fuel gauge, charger and USB-C (module load)
+# The MAX77705 sits on geni SE0 (i2c0). i2c-qcom-geni needs r8q_force_fifo=1 on this
+# phone (r8q-arch patches/0003). Then the fuel gauge, the MFD (IRQ domain), the
+# charger, and the Type-C/MUIC block, which also closes the USB data switch.
+After=local-fs.target systemd-udevd.service
+Before=r8q-wifi.service r8q-usb-gadget.service
+ConditionPathExists=!/sys/class/power_supply/max77705-charger
+
+[Service]
+Type=oneshot
+ExecStart=modprobe gpi
+ExecStart=modprobe i2c-qcom-geni r8q_force_fifo=1
+ExecStart=sleep 2
+ExecStart=modprobe max17042_battery
+ExecStart=modprobe max77705
+ExecStart=modprobe max77705_charger
+# sdp_ua: input limit on a PC USB port (500 mA spec is not enough to stay net positive).
+ExecStart=-modprobe max77705_usbc sdp_ua=700000
+# Battery charge current 1 A: gentle on a pack that stays plugged in 24/7.
+ExecStartPost=-/bin/sh -c 'C=/sys/class/power_supply/max77705-charger; for i in $(seq 20); do [ -e $C/constant_charge_current ] && break; sleep 1; done; echo 1000000 > $C/constant_charge_current'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

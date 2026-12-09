@@ -1,0 +1,8 @@
+
+  Galaxy S20 FE (r8q) Ubuntu server: mainline Linux via Mu-Silicium UEFI.
+  - Battery:  cat /sys/class/power_supply/*/capacity
+  - Wi-Fi:    /etc/netplan/50-wifi.yaml   (sudo netplan apply)
+  - USB SSH:  172.16.42.1 (NCM gadget) from the PC at 172.16.42.14
+  - Kernel/DTB live on the ESP: sudo mount /boot/efi
+  Never suspend this device; suspend is a hard reset.
+
