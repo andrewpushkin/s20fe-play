@@ -43,6 +43,9 @@ sed -i '/^if \[ -z "\$REASON" \] && \[ ! -x \/newroot\/usr\/lib\/systemd\/system
 grep -q '^\[ -z "\$REASON" \] && \. /s20fe-update.sh' "$WORK/initramfs/init" || die "could not hook s20fe-update into the initramfs init"
 cp "$R8Q/initramfs/irfs.devnodes" "$WORK/initramfs.devnodes"
 
+# fixed "built by" string: the build user often has no passwd entry in the container
+export KBUILD_BUILD_USER=s20fe KBUILD_BUILD_HOST=s20fe-builder
+
 log "configuring (arm64 defconfig + r8q_bringup.config + server.config)"
 mkdir -p "$KOUT"
 make -s -C "$KSRC" O="$KOUT" defconfig
@@ -53,7 +56,11 @@ make -s -C "$KSRC" O="$KOUT" olddefconfig
 for frag in "$R8Q/config/r8q_bringup.config" "$SRC/config/server.config"; do
   grep -E '^CONFIG_[A-Z0-9_]+=[ym]$' "$frag" | while IFS== read -r k v; do
     got="$(grep -E "^$k=" "$KOUT/.config" | cut -d= -f2 || true)"
-    [ "$got" = "$v" ] || [ "$v" = m -a "$got" = y ] || warn "$k=$v requested, got '${got:-unset}'"
+    [ "$got" = "$v" ] || [ "$v" = m -a "$got" = y ] && continue
+    # r8q-arch asks for the simplefb framebuffer; it cannot coexist with simpledrm,
+    # which drives the same display here
+    [ "$k" = CONFIG_FB_SIMPLE ] && grep -q '^CONFIG_DRM_SIMPLEDRM=y' "$KOUT/.config" && continue
+    warn "$k=$v requested, got '${got:-unset}'"
   done
 done
 
