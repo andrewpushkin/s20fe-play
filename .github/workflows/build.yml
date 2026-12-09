@@ -49,7 +49,7 @@ jobs:
           KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           [ -n "$KEY" ] || { echo "::error::Secret RELEASE_SIGNING_KEY is not set: phones only install signed releases (see README)"; exit 1; }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: tag
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/s20fe-builder:${{ hashFiles('Dockerfile') }}" >> "$GITHUB_OUTPUT"
       - name: Build and push the builder image (unless cached)
@@ -69,9 +69,9 @@ jobs:
     needs: builder
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             work/out/Image
@@ -92,7 +92,7 @@ jobs:
           docker pull -q "$IMAGE" && docker tag "$IMAGE" s20fe-builder
           cp config.env.example config.env
           make kernel
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kernel
           retention-days: 1
@@ -107,7 +107,7 @@ jobs:
     needs: builder
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build the base rootfs
         env:
           IMAGE: ${{ needs.builder.outputs.image }}
@@ -117,7 +117,7 @@ jobs:
           cp config.env.example config.env
           sed -i "s|^CLOUDUPDATE_REPO=.*|CLOUDUPDATE_REPO=${GITHUB_REPOSITORY}|" config.env
           make rootfs-base
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rootfs-base
           retention-days: 1
@@ -127,8 +127,8 @@ jobs:
     needs: [builder, kernel, rootfs-base]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: work/out
           merge-multiple: true
