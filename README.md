@@ -24,7 +24,7 @@ besides Docker. Flashing works from Linux, or from Windows through WSL2.
 | Network | Wi-Fi (QCA6390, joins your network at boot), USB Ethernet gadget (`172.16.42.1`) |
 | Power | battery held at 75–80 % while plugged in (adjustable), charge current capped at 1 A, suspend disabled |
 | Screen | text console that shows the IP address whenever the network changes; landscape with a large font; turns off after 1 min (AMOLED burn-in), on again by touch or any button |
-| GPU | Adreno 650 for compute: OpenCL 3.1 (Mesa rusticl) and Vulkan (Mesa turnip), e.g. to run LLMs ([below](#gpu-and-local-llms)) |
+| GPU | Adreno 650 for compute: OpenCL 3.1 (Mesa rusticl) and Vulkan (Mesa turnip), e.g. to run LLMs ([below](#gpu-and-local-llms-opencl)) |
 | Login | `ubuntu` / `ubuntu` (change it with `passwd`), SSH key or password |
 | Updates | `cloudupdate` on the phone installs the latest GitHub CI build; `make update` installs your own build. No download mode or button presses. |
 
@@ -210,28 +210,54 @@ Changes made through sysfs last until the next reboot. To change the default, se
 `CHARGE_LIMIT` / `CHARGE_RESUME` in `config.env` and run `make build update`, or edit
 `/etc/modprobe.d/s20fe-charge-limit.conf` on the phone.
 
-## GPU and local LLMs
+## GPU and local LLMs (OpenCL)
 
-The phone's Adreno 650 GPU is available for compute on `/dev/dri/renderD128`, through
-the open-source Mesa drivers: **OpenCL** (rusticl) and **Vulkan** (turnip).
-`s20fe-gpu.service` loads the GPU driver late in boot. The screen stays a text console.
+The phone's Adreno 650 GPU can run AI models through **OpenCL 3.1**, provided by Mesa's
+open-source driver rusticl (Vulkan through Mesa turnip works too). The screen stays a
+text console. These steps set the system up for it and run a Qwen model on the GPU.
+
+### 1. Enable the GPU in the build
+
+`GPU=yes` in `config.env` is the default. A build with it:
+
+- loads the GPU driver at boot (`s20fe-gpu.service`, late in boot, once);
+- includes the GPU firmware, the Mesa OpenCL and Vulkan drivers, `clinfo` and `vulkaninfo`;
+- puts `PHONE_USER` in the `render` group, which may open the GPU (`/dev/dri/renderD128`).
+
+Install it as usual: `make build update`, or `cloudupdate` on the phone. A phone flashed
+with an older build gets all of it from that update.
+
+The GPU also needs a **zap shader signed by Samsung**, which cannot ship in this build.
+Every phone has its own copy on its `apnhlos` partition. `s20fe-gpu` copies it from
+there into `/usr/lib/firmware/qcom/sm8250/` on the first boot and after each update, so
+there is nothing to do by hand.
+
+To turn the GPU off, set `GPU=no` in `config.env` and rebuild, or set it in
+`/etc/s20fe/device.conf` on the phone and reboot. Never unload the driver
+(`rmmod msm`): that hangs the kernel.
+
+### 2. Check that OpenCL works
 
 ```sh
-clinfo -l                   # Platform rusticl, Device FD650
-vulkaninfo --summary        # Turnip Adreno (TM) 650
-systemctl status s20fe-gpu  # how loading went
+systemctl status s20fe-gpu       # active (exited)
+ls -l /dev/dri/renderD128        # group render
+id                               # your user is in "render"
+clinfo -l                        # Platform #0: rusticl  `-- Device #0: FD650
+sudo dmesg | grep zap            # "r8q: zap region dma_alloc'd at ..." and no "zap auth failed"
 ```
 
-The GPU needs a **zap shader signed by Samsung**, which cannot ship in this build. Every
-phone has its own copy on the `apnhlos` partition, and `s20fe-gpu` copies it from there
-into `/usr/lib/firmware/qcom/sm8250/` on the first boot and after each update. Set
-`GPU=no` in `config.env` (or in `/etc/s20fe/device.conf` on the phone) to leave the GPU off.
-Never unload the driver (`rmmod msm`): that hangs the kernel.
+- `clinfo` lists no device: your user is not in `render`. Run
+  `sudo usermod -aG render,video $USER`, then log out and in again.
+- `s20fe-gpu` failed: `journalctl -u s20fe-gpu` says why (for example, no zap shader
+  found on `apnhlos`).
+- The warning `Rusticl warning: Patched Mesa libclc not detected` is harmless.
+- Nothing else is needed: no `RUSTICL_ENABLE` or other environment variables.
 
-### Running Qwen on the GPU
+### 3. Build the LLM engine (MNN with OpenCL)
 
-[MNN](https://github.com/alibaba/MNN) is the LLM engine that runs correctly on this GPU,
-through OpenCL. Build it on the phone:
+[MNN](https://github.com/alibaba/MNN) is the LLM engine that runs correctly on this GPU.
+Build it on the phone. Build tools are not part of the image, and packages installed
+with `apt` are not kept across updates, while everything in your home directory is.
 
 ```sh
 sudo apt install build-essential cmake ninja-build git
@@ -242,8 +268,13 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMNN_BUILD_LLM=ON \
 cmake --build build -j8
 ```
 
-Download a 4-bit model converted for MNN from [taobao-mnn](https://huggingface.co/taobao-mnn)
-(`Qwen3-4B-MNN`, 2.3 GB, or `Qwen3-8B-MNN`, 5 GB), and select the GPU in its config:
+`-DMNN_OPENCL=ON` builds the OpenCL backend as its own library,
+`build/source/backend/opencl/libMNN_CL.so`.
+
+### 4. Download a model and point it at OpenCL
+
+Use a 4-bit model already converted for MNN from [taobao-mnn](https://huggingface.co/taobao-mnn),
+for example `Qwen3-4B-MNN` (2.3 GB) or `Qwen3-8B-MNN` (5 GB):
 
 ```sh
 M=Qwen3-4B-MNN; mkdir -p ~/models/$M && cd ~/models/$M
@@ -251,12 +282,35 @@ for f in config.json llm.mnn llm.mnn.json llm.mnn.weight llm_config.json tokeniz
   [ -s $f ] || curl -fLsS -o $f https://huggingface.co/taobao-mnn/$M/resolve/main/$f || rm -f $f   # embeddings_bf16.bin: 8B only
 done
 sed 's/"backend_type": *"cpu"/"backend_type": "opencl"/' config.json > gpu.json
+```
+
+The settings in `gpu.json` that matter for the GPU:
+
+| Key | Value | Meaning |
+|---|---|---|
+| `backend_type` | `"opencl"` | run on the GPU (`"cpu"` runs on the CPU) |
+| `precision` | `"low"` | fp16 math on the GPU (the fastest) |
+| `memory` | `"low"` | keep the weights 4-bit in memory |
+| `thread_num` | `4` (as shipped) | for OpenCL this is a set of mode flags, not a thread count: 4 = "wide" kernel tuning, +64 = buffer memory, +128 = image memory. Keep `4` (buffer memory by default) or `68`: both are equally fast. `132` (image memory) is slower. |
+
+### 5. Run
+
+```sh
+cd ~/models/Qwen3-4B-MNN
 echo 'What is the capital of France? /no_think' > prompt.txt
 LD_PRELOAD=~/MNN/build/source/backend/opencl/libMNN_CL.so ~/MNN/build/llm_demo gpu.json prompt.txt
 ```
 
-`LD_PRELOAD` loads MNN's OpenCL backend, which is built as a separate library. The first
-run tunes the GPU kernels and caches the result, so it is slower than later runs.
+- `LD_PRELOAD` loads the OpenCL backend library. Without it MNN prints
+  `Can't Find type=3 backend, use 0 instead` and quietly runs on the CPU.
+- Without a prompt file, `llm_demo gpu.json` opens an interactive chat.
+- The first run tunes the GPU kernels and saves the result in a `tmp_*` folder next to
+  the model, so later runs start faster.
+- To see that the GPU is working, run
+  `watch cat /sys/class/devfreq/3d00000.gpu/cur_freq` while it generates. The value
+  rises to 587000000, the maximum.
+
+### Speed and limits
 
 **Measured speed** (tokens per second, 4-bit models; generation is what you wait for):
 
