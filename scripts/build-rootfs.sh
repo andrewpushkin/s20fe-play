@@ -88,7 +88,9 @@ sed -i 's|/usr/bin/modprobe|/usr/sbin/modprobe|g; s|^After=r8q-battery.service r
 sed -i 's|^After=multi-user.target|After=r8q-battery.service\nWants=r8q-battery.service|' \
   "$R/etc/systemd/system/r8q-usb-gadget.service"
 printf '\n[Link]\nRequiredForOnline=no\n' >> "$R/etc/systemd/network/20-usb0.network"
-cp -a "$SRC/overlay/." "$R/"
+# root owns everything: the checkout's owner (the PC user, uid 1000 = the phone user)
+# must not own /etc, /usr or root-run scripts
+cp -a --no-preserve=ownership "$SRC/overlay/." "$R/"
 
 log "system configuration"
 echo "$PHONE_HOSTNAME" > "$R/etc/hostname"

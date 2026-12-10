@@ -14,11 +14,15 @@ rm -rf "$R"; mkdir -p "$R"
 TAR=(--numeric-owner --xattrs --xattrs-include='*' --acls)
 zstd -dc "$OUTD/rootfs-base.tar.zst" | tar -C "$R" "${TAR[@]}" -xpf -
 log "kernel modules ($KREL)"
-zstd -dc "$OUTD/modules.tar.zst" | tar -C "$R/usr" -xf -
+zstd -dc "$OUTD/modules.tar.zst" | tar -C "$R/usr" --no-same-owner -xf -   # owned by root
 depmod -b "$R" -a "$KREL"
 [ -s "$R/usr/lib/modules/$KREL/modules.dep" ] || die "depmod produced no modules.dep"
 echo "KERNEL=$KREL" >> "$R/etc/s20fe-release"
 cp "$R/etc/s20fe-release" "$OUTD/s20fe-release"
+# uid/gid 1000-59999 are the phone's users: outside /home they could change what root runs
+BAD=$(find "$R" -xdev -path "$R/home" -prune -o \( -uid +999 -uid -60000 -o -gid +999 -gid -60000 \) -print | head -n 5)
+[ -z "$BAD" ] || die "files outside /home are owned by a regular user (uid/gid 1000-59999), e.g.:
+$BAD"
 log "packing rootfs"
 tar -C "$R" "${TAR[@]}" -cf - . | zstd -q -T0 -10 -f -o "$OUTD/rootfs.tar.zst"
 rm -rf "$R"
