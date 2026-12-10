@@ -1,0 +1,38 @@
+#!/bin/sh
+# Load the Adreno 650 GPU driver (msm) once per boot, for OpenCL (rusticl) and
+# Vulkan (turnip) compute on /dev/dri/renderD128. The console stays on simpledrm.
+#
+# The GPU needs a zap shader signed by Samsung: the generic one from linux-firmware
+# is refused by the phone's TrustZone. Every phone has the signed copy on its
+# apnhlos partition, so it is copied from there (it cannot ship in the build). The
+# rootfs update replaces /usr/lib/firmware, so this runs again after each update.
+#
+# msm must never be unloaded (GMU/IOMMU teardown wedges the kernel).
+set -eu
+[ -r /etc/s20fe/device.conf ] && . /etc/s20fe/device.conf
+[ "${GPU:-yes}" = yes ] || { echo "s20fe-gpu: GPU=${GPU} in /etc/s20fe/device.conf, not loading msm"; exit 0; }
+
+Z=/usr/lib/firmware/qcom/sm8250
+if [ ! -s "$Z/a650_zap.mbn" ]; then
+  M=$(mktemp -d)
+  mount -o ro,nodev,nosuid,noexec -t vfat /dev/disk/by-partlabel/apnhlos "$M"
+  ok=1
+  for s in mdt b00 b01 b02; do [ -s "$M/image/a650_zap.$s" ] || ok=0; done
+  if [ "$ok" = 1 ]; then
+    # the .mdt is renamed to the .mbn name in the device tree; the segments keep theirs
+    install -Dm644 "$M/image/a650_zap.mdt" "$Z/a650_zap.mbn"
+    for s in b00 b01 b02; do install -m644 "$M/image/a650_zap.$s" "$Z/a650_zap.$s"; done
+  fi
+  umount "$M"; rmdir "$M"
+  if [ "$ok" = 0 ]; then
+    echo "s20fe-gpu: no a650_zap.* in apnhlos:/image, not loading msm" >&2
+    exit 1
+  fi
+  echo "s20fe-gpu: installed the Samsung-signed zap shader from apnhlos"
+fi
+
+# options (separate_gpu_kms, r8q_zap_*) come from /etc/modprobe.d/r8q-server.conf
+modprobe msm
+for i in $(seq 100); do [ -e /dev/dri/renderD128 ] && exit 0; sleep 0.1; done
+echo "s20fe-gpu: /dev/dri/renderD128 did not appear within 10 s" >&2
+exit 1

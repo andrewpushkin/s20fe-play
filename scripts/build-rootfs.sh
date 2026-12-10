@@ -32,6 +32,7 @@ PKGS=(
   i2c-tools pciutils usbutils dosfstools e2fsprogs zstd lm-sensors
   kbd console-setup-linux
   nano vim-tiny less htop tmux bash-completion unattended-upgrades
+  mesa-opencl-icd mesa-vulkan-drivers ocl-icd-libopencl1 clinfo vulkan-tools
 )
 R=/tmp/rootfs
 rm -rf "$R"
@@ -57,6 +58,12 @@ mkdir -p "$FW"
 for f in amss.bin board-2.bin m3.bin; do
   [ -s "$WORK/fw/$f" ] || curl -fsSL --create-dirs -o "$WORK/fw/$f" "$LINUX_FIRMWARE_URL/ath11k/QCA6390/hw2.0/$f"
   install -m644 "$WORK/fw/$f" "$FW/$f"
+done
+
+log "GPU firmware (the Samsung-signed zap shader is copied from apnhlos on the phone)"
+for f in a650_sqe.fw a650_gmu.bin; do
+  [ -s "$WORK/fw/$f" ] || curl -fsSL --create-dirs -o "$WORK/fw/$f" "$LINUX_FIRMWARE_URL/qcom/$f"
+  install -Dm644 "$WORK/fw/$f" "$R/usr/lib/firmware/qcom/$f"
 done
 
 log "r8q device services (from r8q-arch) + server overlay"
@@ -116,8 +123,9 @@ echo "LANG=$LOCALE" > "$R/etc/default/locale"
 ln -sf "/usr/share/zoneinfo/$TIMEZONE" "$R/etc/localtime"
 echo "$TIMEZONE" > "$R/etc/timezone"
 
-# admin user
-in_root useradd -m -s /bin/bash -G sudo,adm,dialout,plugdev "$PHONE_USER"
+# admin user (render: the GPU's /dev/dri/renderD128)
+in_root groupadd -f -r render
+in_root useradd -m -s /bin/bash -G sudo,adm,dialout,plugdev,render,video "$PHONE_USER"
 echo "$PHONE_USER:$PHONE_PASSWORD" | in_root chpasswd
 in_root passwd -l root >/dev/null
 SSHD="$R/home/$PHONE_USER/.ssh"
@@ -175,7 +183,7 @@ fi
 sed -i "/^\[Service\]/a Environment=SSH_USER=$PHONE_USER" "$R/etc/systemd/system/s20fe-ip-notify.service"
 in_root systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon \
   r8q-battery.service r8q-wifi.service r8q-usb-gadget.service s20fe-ip-notify.service \
-  r8q-touch.service s20fe-screen.service s20fe-console.service >/dev/null 2>&1
+  r8q-touch.service s20fe-screen.service s20fe-console.service s20fe-gpu.service >/dev/null 2>&1
 in_root systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target \
   suspend-then-hibernate.target >/dev/null 2>&1
 mkdir -p "$R/var/log/journal"
@@ -205,7 +213,7 @@ options max77705_charger charge_end_threshold=$CL charge_start_threshold=$CR
 MOD
 
 # device settings and cloudupdate source
-echo "DTB_VARIANT=${DTB_VARIANT:-simpledrm}" > "$R/etc/s20fe/device.conf"
+printf 'DTB_VARIANT=%s\nGPU=%s\n' "${DTB_VARIANT:-simpledrm}" "${GPU:-yes}" > "$R/etc/s20fe/device.conf"
 echo "REPO=${CLOUDUPDATE_REPO:-andrewpushkin/s20fe-play}" > "$R/etc/s20fe/cloudupdate.conf"
 # cloudupdate installs only releases signed with this key (ssh-keygen -Y verify)
 SIGNPUB="$SRC/${RELEASE_SIGNING_PUBKEY:-keys/release-signing.pub}"

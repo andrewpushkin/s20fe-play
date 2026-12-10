@@ -1,0 +1,13 @@
+[Unit]
+Description=Adreno 650 GPU for compute (msm driver, Samsung zap shader from apnhlos)
+# Late and alone: the GPU is not needed to boot, and msm must be loaded only once.
+After=multi-user.target
+ConditionPathExists=!/dev/dri/renderD128
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/s20fe-gpu
+
+[Install]
+WantedBy=multi-user.target

@@ -24,10 +24,12 @@ besides Docker. Flashing works from Linux, or from Windows through WSL2.
 | Network | Wi-Fi (QCA6390, joins your network at boot), USB Ethernet gadget (`172.16.42.1`) |
 | Power | battery held at 75–80 % while plugged in (adjustable), charge current capped at 1 A, suspend disabled |
 | Screen | text console that shows the IP address whenever the network changes; landscape with a large font; turns off after 1 min (AMOLED burn-in), on again by touch or any button |
+| GPU | Adreno 650 for compute: OpenCL 3.1 (Mesa rusticl) and Vulkan (Mesa turnip), e.g. to run LLMs ([below](#gpu-and-local-llms)) |
 | Login | `ubuntu` / `ubuntu` (change it with `passwd`), SSH key or password |
 | Updates | `cloudupdate` on the phone installs the latest GitHub CI build; `make update` installs your own build. No download mode or button presses. |
 
-**Not supported:** cellular modem, GPU acceleration, camera, audio. This is a headless server.
+**Not supported:** cellular modem, camera, audio, the NPU and the Hexagon DSPs, GPU graphics
+output (the screen is a text console). This is a headless server.
 
 ## How it boots
 
@@ -208,6 +210,78 @@ Changes made through sysfs last until the next reboot. To change the default, se
 `CHARGE_LIMIT` / `CHARGE_RESUME` in `config.env` and run `make build update`, or edit
 `/etc/modprobe.d/s20fe-charge-limit.conf` on the phone.
 
+## GPU and local LLMs
+
+The phone's Adreno 650 GPU is available for compute on `/dev/dri/renderD128`, through
+the open-source Mesa drivers: **OpenCL** (rusticl) and **Vulkan** (turnip).
+`s20fe-gpu.service` loads the GPU driver late in boot. The screen stays a text console.
+
+```sh
+clinfo -l                   # Platform rusticl, Device FD650
+vulkaninfo --summary        # Turnip Adreno (TM) 650
+systemctl status s20fe-gpu  # how loading went
+```
+
+The GPU needs a **zap shader signed by Samsung**, which cannot ship in this build. Every
+phone has its own copy on the `apnhlos` partition, and `s20fe-gpu` copies it from there
+into `/usr/lib/firmware/qcom/sm8250/` on the first boot and after each update. Set
+`GPU=no` in `config.env` (or in `/etc/s20fe/device.conf` on the phone) to leave the GPU off.
+Never unload the driver (`rmmod msm`): that hangs the kernel.
+
+### Running Qwen on the GPU
+
+[MNN](https://github.com/alibaba/MNN) is the LLM engine that runs correctly on this GPU,
+through OpenCL. Build it on the phone:
+
+```sh
+sudo apt install build-essential cmake ninja-build git
+git clone --depth 1 https://github.com/alibaba/MNN ~/MNN && cd ~/MNN
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMNN_BUILD_LLM=ON \
+  -DMNN_LOW_MEMORY=ON -DMNN_CPU_WEIGHT_DEQUANT_GEMM=ON -DMNN_SUPPORT_TRANSFORMER_FUSE=ON \
+  -DMNN_ARM82=ON -DMNN_OPENCL=ON -DMNN_BUILD_TOOLS=OFF -DMNN_BUILD_CONVERTER=OFF
+cmake --build build -j8
+```
+
+Download a 4-bit model converted for MNN from [taobao-mnn](https://huggingface.co/taobao-mnn)
+(`Qwen3-4B-MNN`, 2.3 GB, or `Qwen3-8B-MNN`, 5 GB), and select the GPU in its config:
+
+```sh
+M=Qwen3-4B-MNN; mkdir -p ~/models/$M && cd ~/models/$M
+for f in config.json llm.mnn llm.mnn.json llm.mnn.weight llm_config.json tokenizer.mtok embeddings_bf16.bin; do
+  [ -s $f ] || curl -fLsS -o $f https://huggingface.co/taobao-mnn/$M/resolve/main/$f || rm -f $f   # embeddings_bf16.bin: 8B only
+done
+sed 's/"backend_type": *"cpu"/"backend_type": "opencl"/' config.json > gpu.json
+echo 'What is the capital of France? /no_think' > prompt.txt
+LD_PRELOAD=~/MNN/build/source/backend/opencl/libMNN_CL.so ~/MNN/build/llm_demo gpu.json prompt.txt
+```
+
+`LD_PRELOAD` loads MNN's OpenCL backend, which is built as a separate library. The first
+run tunes the GPU kernels and caches the result, so it is slower than later runs.
+
+**Measured speed** (tokens per second, 4-bit models; generation is what you wait for):
+
+| Model | GPU, MNN OpenCL | CPU, MNN (4 big cores) | CPU, llama.cpp (4 big cores) |
+|---|---|---|---|
+| Qwen3-4B (2.3 GB) | prompt 31, generation **6** | prompt 35, generation 9.1 | prompt 42, generation 9.7 |
+| Qwen3-8B (5 GB, peak RAM 5.5 GB) | prompt 19, generation **3.8** | prompt 19, generation 5.2 | prompt 14, generation 4.0 |
+
+The GPU leaves the CPU almost idle (about 11 % load while generating), so it suits a
+model that runs next to other services, or a second model at the same time. The CPU
+is still faster at generating on its own.
+
+**Limits:**
+
+- **Memory speed.** Every generated token reads the whole model from RAM once. The
+  memory delivers about 20 GB/s to the CPU and about 15 GB/s to the GPU in practice, so
+  an 8B model cannot go much past 5 tokens/s with any engine.
+- **RAM.** On the 8 GB phone, models up to about 5–6 GB fit (8B at 4 bits). 14B does not.
+- **Drivers.** Only Mesa's open-source drivers run on mainline Linux. llama.cpp's OpenCL
+  backend refuses this GPU (it is written for Qualcomm's Android driver and newer
+  Adrenos). Its Vulkan backend runs, but at under 1 token/s: its matrix kernels are slow
+  on turnip. MNN's Vulkan backend crashes or gives wrong output.
+- **NPU and DSP.** Mainline Linux has no driver for the SM8250 NPU, and the Hexagon 698
+  DSP is older than what the existing LLM backends support.
+
 ## Configuration (`config.env`)
 
 | Variable | Meaning |
@@ -224,6 +298,7 @@ Changes made through sysfs last until the next reboot. To change the default, se
 | `SCREEN_OFF_MINUTES` | screen turns off after this many idle minutes, default `1`; `0` = never |
 | `SCREEN_ROTATE`, `CONSOLE_FONT`, `CONSOLE_FONT_DOUBLE` | console orientation (default landscape) and font (default Terminus 12×24 drawn at double size: 100×22 characters) |
 | `DTB_VARIANT` | `simpledrm` (text console, recommended) or `msm` |
+| `GPU` | `yes` (default): load the GPU driver at boot for OpenCL/Vulkan compute; `no`: GPU off |
 
 `config.env` holds secrets and is git-ignored. Versions of the kernel, upstream projects
 and Ubuntu are pinned in `versions.env`.
