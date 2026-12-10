@@ -33,6 +33,9 @@ PKGS=(
   kbd console-setup-linux
   nano vim-tiny less htop tmux bash-completion unattended-upgrades
   mesa-opencl-icd mesa-vulkan-drivers ocl-icd-libopencl1 clinfo vulkan-tools
+  # libOpenCL.so (unversioned): MNN's OpenCL backend dlopen()s that name, and without
+  # it MNN silently falls back to the CPU
+  ocl-icd-opencl-dev
 )
 R=/tmp/rootfs
 rm -rf "$R"

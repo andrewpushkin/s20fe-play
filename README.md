@@ -221,7 +221,8 @@ text console. These steps set the system up for it and run a Qwen model on the G
 `GPU=yes` in `config.env` is the default. A build with it:
 
 - loads the GPU driver at boot (`s20fe-gpu.service`, late in boot, once);
-- includes the GPU firmware, the Mesa OpenCL and Vulkan drivers, `clinfo` and `vulkaninfo`;
+- includes the GPU firmware, the Mesa OpenCL and Vulkan drivers, the OpenCL loader
+  (`libOpenCL.so`), `clinfo` and `vulkaninfo`;
 - puts `PHONE_USER` in the `render` group, which may open the GPU (`/dev/dri/renderD128`).
 
 Install it as usual: `make build update`, or `cloudupdate` on the phone. A phone flashed
@@ -302,7 +303,9 @@ LD_PRELOAD=~/MNN/build/source/backend/opencl/libMNN_CL.so ~/MNN/build/llm_demo g
 ```
 
 - `LD_PRELOAD` loads the OpenCL backend library. Without it MNN prints
-  `Can't Find type=3 backend, use 0 instead` and quietly runs on the CPU.
+  `Can't Find type=3 backend, use 0 instead` and quietly runs on the CPU. The same
+  happens when `/usr/lib/aarch64-linux-gnu/libOpenCL.so` is missing (it comes from
+  `ocl-icd-opencl-dev`, which the build includes).
 - Without a prompt file, `llm_demo gpu.json` opens an interactive chat.
 - The first run tunes the GPU kernels and saves the result in a `tmp_*` folder next to
   the model, so later runs start faster.
