@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Chat with an LLM on the phone's GPU (MNN, OpenCL). Works on the PC (runs itself on the phone
+# over ssh) and on the phone (installed as ~/mnn/llm-chat.sh by mnn-build.sh).
+#
+#   llm-chat.sh                      interactive chat with Ornith-1.5-9B-MNN on the GPU
+#   llm-chat.sh "question"           one answer, with speed, then exit
+#   llm-chat.sh -m Qwen3.5-9B-MNN    another model in ~/models on the phone
+#   llm-chat.sh -t                   let the model think before answering (slower)
+#   llm-chat.sh -c                   run on the CPU instead of the GPU
+#   llm-chat.sh -n 2048              longest answer in tokens (default 1024)
+#   llm-chat.sh -l                   list the models on the phone
+set -euo pipefail
+MODEL=Ornith-1.5-9B-MNN BACKEND=opencl THINK=false MAX=1024 LIST=0
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+if [ "$(uname -m)" != aarch64 ]; then
+  # on the PC: run the installed copy on the phone, with a terminal for interactive chat
+  HERE="$(cd "$(dirname "$0")/.." && pwd)"
+  tty=""; [ -t 0 ] && tty=-t
+  args=""; [ $# -gt 0 ] && args=$(printf '%q ' "$@")
+  SSH_ARGS="$tty" exec "$HERE/scripts/ssh.sh" "~/mnn/llm-chat.sh $args"
+fi
+
+while getopts "m:ctn:lh" o; do
+  case $o in
+    m) MODEL=$OPTARG ;; c) BACKEND=cpu ;; t) THINK=true ;; n) MAX=$OPTARG ;; l) LIST=1 ;;
+    h) usage ;; *) usage 1 ;;
+  esac
+done
+shift $((OPTIND - 1))
+[ "$LIST" = 1 ] && { ls ~/models; exit 0; }
+
+D=~/models/$MODEL
+[ -f "$D/config.json" ] || { echo "no model $D (models: $(ls ~/models | tr '\n' ' '))" >&2; exit 1; }
+[ -x ~/mnn/llm_demo ] || { echo "MNN is not installed in ~/mnn: run scripts/mnn-build.sh on the PC" >&2; exit 1; }
+
+# per-run config next to the model (MNN resolves the model files relative to the config file)
+CFG=$D/chat-$BACKEND-think_$THINK.json
+python3 - "$D/config.json" "$CFG" "$BACKEND" "$THINK" "$MAX" <<'EOF'
+import json, sys
+src, dst, backend, think, mx = sys.argv[1:]
+c = json.load(open(src))
+c["backend_type"] = backend
+c["max_new_tokens"] = int(mx)
+c.setdefault("jinja", {}).setdefault("context", {})["enable_thinking"] = think == "true"
+json.dump(c, open(dst, "w"), indent=2)
+EOF
+
+export LD_LIBRARY_PATH=~/mnn
+# without the OpenCL library preloaded MNN silently falls back to the CPU
+[ "$BACKEND" = opencl ] && export LD_PRELOAD=~/mnn/libMNN_CL.so
+cd "$D"
+if [ $# -eq 0 ]; then
+  exec ~/mnn/llm_demo "$CFG"
+fi
+# one question: llm_demo reads one prompt per line, so join the arguments into one line
+P=$(mktemp); trap 'rm -f "$P"' EXIT
+printf '%s\n' "$*" | tr '\n' ' ' > "$P"; echo >> "$P"
+~/mnn/llm_demo "$CFG" "$P" 2>&1 | sed -n '/^prompt file is/,$p' | sed '1d' \
+  | grep -vE '^#+$|^\s*$|vision|pixels_mp|audio|sample time|prompt tokens|decode tokens|prefill time|decode time|Update cache|Rusticl'

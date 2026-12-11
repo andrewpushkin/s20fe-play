@@ -33,6 +33,15 @@ fi
 
 # options (separate_gpu_kms, r8q_zap_*) come from /etc/modprobe.d/r8q-server.conf
 modprobe msm
-for i in $(seq 100); do [ -e /dev/dri/renderD128 ] && exit 0; sleep 0.1; done
-echo "s20fe-gpu: /dev/dri/renderD128 did not appear within 10 s" >&2
-exit 1
+# msm calls the GPU hung when a submit makes no progress for 2 x 250 ms. One OpenCL
+# kernel of an LLM prefill (MNN, several thousand tokens) runs longer than that, and the
+# false "lockup" resets the GPU and kills the job. Give compute kernels 10 s.
+for h in /sys/kernel/debug/dri/*/hangcheck_period_ms; do
+  [ -w "$h" ] && echo 10000 > "$h"
+done
+for i in $(seq 100); do [ -e /dev/dri/renderD128 ] && break; sleep 0.1; done
+if [ ! -e /dev/dri/renderD128 ]; then
+  echo "s20fe-gpu: /dev/dri/renderD128 did not appear within 10 s" >&2
+  exit 1
+fi
+exit 0

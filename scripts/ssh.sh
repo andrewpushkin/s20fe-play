@@ -11,4 +11,6 @@ if [ -z "$TARGET" ]; then
   elif [ -s "$HERE/work/phone-ip" ] && ping -c1 -W1 "$(cat "$HERE/work/phone-ip")" >/dev/null 2>&1; then TARGET=$(cat "$HERE/work/phone-ip")
   else TARGET="$PHONE_HOSTNAME.local"; fi
 fi
-exec ssh "${OPTS[@]}" "$PHONE_USER@$TARGET" "$@"
+# SSH_ARGS: extra ssh options, e.g. SSH_ARGS=-t for an interactive program
+# shellcheck disable=SC2086
+exec ssh "${OPTS[@]}" ${SSH_ARGS:-} "$PHONE_USER@$TARGET" "$@"

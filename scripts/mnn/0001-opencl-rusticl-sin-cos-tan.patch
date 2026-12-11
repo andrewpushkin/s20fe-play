@@ -1,0 +1,76 @@
+MNN OpenCL on Mesa rusticl (Adreno 650): sin/cos/tan from upstream libclc fail to link
+("Internal compilation error: nir_shader not fully linked"), so any graph that computes
+them on the GPU (Qwen3.5 / Ornith mrope) cannot build its unary kernels. Prepend
+polynomial replacements (Cody-Waite reduction by pi/2 + minimax polynomials, max abs
+error 1e-6 for |x| <= 1e5), overloaded for float and half scalars and vectors, to every
+OpenCL program MNN builds.
+
+diff --git a/source/backend/opencl/core/runtime/OpenCLRuntime.cpp b/source/backend/opencl/core/runtime/OpenCLRuntime.cpp
+index 57fddf9..9a0b147 100644
+--- a/source/backend/opencl/core/runtime/OpenCLRuntime.cpp
++++ b/source/backend/opencl/core/runtime/OpenCLRuntime.cpp
+@@ -759,12 +759,54 @@ uint64_t OpenCLRuntime::maxAllocSize() const {
+     return mMaxMemAllocSize;
+ }
+ 
++static const char* kMnnSinCosPreamble = R"MNNCL(
++// rusticl/Mesa: upstream libclc sin/cos/tan fail to link ("nir_shader not fully linked").
++// Replacement: Cody-Waite reduction by pi/2 + minimax polynomials (from s20fe llm clshim), overloaded for float/half vectors.
++#ifdef cl_khr_fp16
++#pragma OPENCL EXTENSION cl_khr_fp16 : enable
++#endif
++inline float mnn_sin_poly(float r) { float r2 = r*r; return mad(mad(mad(-1.9515295891e-4f, r2, 8.3321608736e-3f), r2, -1.6666654611e-1f), r2*r, r); }
++inline float mnn_cos_poly(float r) { float r2 = r*r; return mad(mad(mad(mad(2.443315711809948e-5f, r2, -1.388731625493765e-3f), r2, 4.166664568298827e-2f), r2, -0.5f), r2, 1.0f); }
++inline float mnn_sincos_q(float x, int c) {
++    float k = rint(x * 0.636619772367581343f);
++    float r = mad(-k, 1.5703125f, x);
++    r = mad(-k, 4.83751296997070312e-4f, r);
++    r = mad(-k, 7.54978995489188216e-8f, r);
++    int q = ((int)k + c) & 3;
++    float v = (q & 1) ? mnn_cos_poly(r) : mnn_sin_poly(r);
++    return (q & 2) ? -v : v;
++}
++#define MNN_SC_DEF(NAME, C) \
++float __attribute__((overloadable)) NAME(float x) { return mnn_sincos_q(x, C); } \
++float2 __attribute__((overloadable)) NAME(float2 x) { return (float2)(NAME(x.s0), NAME(x.s1)); } \
++float3 __attribute__((overloadable)) NAME(float3 x) { return (float3)(NAME(x.s0), NAME(x.s1), NAME(x.s2)); } \
++float4 __attribute__((overloadable)) NAME(float4 x) { return (float4)(NAME(x.s0), NAME(x.s1), NAME(x.s2), NAME(x.s3)); } \
++float8 __attribute__((overloadable)) NAME(float8 x) { return (float8)(NAME(x.lo), NAME(x.hi)); } \
++float16 __attribute__((overloadable)) NAME(float16 x) { return (float16)(NAME(x.lo), NAME(x.hi)); }
++#define MNN_SC_DEF_H(NAME) \
++half __attribute__((overloadable)) NAME(half x) { return (half)NAME((float)x); } \
++half2 __attribute__((overloadable)) NAME(half2 x) { return convert_half2(NAME(convert_float2(x))); } \
++half3 __attribute__((overloadable)) NAME(half3 x) { return convert_half3(NAME(convert_float3(x))); } \
++half4 __attribute__((overloadable)) NAME(half4 x) { return convert_half4(NAME(convert_float4(x))); } \
++half8 __attribute__((overloadable)) NAME(half8 x) { return convert_half8(NAME(convert_float8(x))); } \
++half16 __attribute__((overloadable)) NAME(half16 x) { return convert_half16(NAME(convert_float16(x))); }
++MNN_SC_DEF(mnn_sin, 0)
++MNN_SC_DEF(mnn_cos, 1)
++#ifdef cl_khr_fp16
++MNN_SC_DEF_H(mnn_sin)
++MNN_SC_DEF_H(mnn_cos)
++#endif
++#define sin(x) mnn_sin(x)
++#define cos(x) mnn_cos(x)
++#define tan(x) (mnn_sin(x) / mnn_cos(x))
++)MNNCL";
++
+ bool OpenCLRuntime::loadProgram(const std::string& programName, cl::Program* program) {
+     std::lock_guard<std::mutex> lck(gCLMutex);
+     auto it_source = OpenCLProgramMap.find(programName);
+     if (it_source != OpenCLProgramMap.end()) {
+         cl::Program::Sources sources;
+-        std::string source(it_source->second);
++        std::string source = std::string(kMnnSinCosPreamble) + it_source->second;
+         sources.push_back(source);
+         *program = cl::Program(context(), sources);
+         return true;
+@@ -1105,7 +1147,7 @@ std::shared_ptr<KernelWrap> OpenCLRuntime::buildKernelFromSource(const std::stri
+     buildOptionsStr += mDefaultBuildParams;
+ 
+     cl::Program::Sources sources;
+-    sources.push_back(source);
++    sources.push_back(std::string(kMnnSinCosPreamble) + source);
+     cl::Program program = cl::Program(context(), sources);
+     bool status = false;
+     {

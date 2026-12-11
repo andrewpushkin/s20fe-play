@@ -244,7 +244,7 @@ systemctl status s20fe-gpu       # active (exited)
 ls -l /dev/dri/renderD128        # group render
 id                               # your user is in "render"
 clinfo -l                        # Platform #0: rusticl  `-- Device #0: FD650
-sudo dmesg | grep zap            # "r8q: zap region dma_alloc'd at ..." and no "zap auth failed"
+sudo dmesg | grep -i zap         # "gpu-zap-shader" reserved at 0x100000000, no "zap auth failed"
 ```
 
 - `clinfo` lists no device: your user is not in `render`. Run
@@ -313,6 +313,31 @@ LD_PRELOAD=~/MNN/build/source/backend/opencl/libMNN_CL.so ~/MNN/build/llm_demo g
   `watch cat /sys/class/devfreq/3d00000.gpu/cur_freq` while it generates. The value
   rises to 587000000, the maximum.
 
+### Build and convert from the PC (Qwen3.5 and Ornith models)
+
+Steps 3 to 5 also run from the PC. It builds MNN in Docker instead of on the phone, and adds
+two things: a patch that lets MNN build its GPU kernels for Qwen3.5-family models (Ornith
+included), and a converter that turns any Hugging Face model into a 4-bit MNN model:
+
+```sh
+make mnn                                          # build MNN, install it in ~/mnn on the phone
+make llm-convert MODEL=ornith-ai/Ornith-1.5-9B    # -> ~/models/Ornith-1.5-9B-MNN on the phone
+make chat                                         # chat with Ornith on the GPU
+make chat ARGS="-m Qwen3.5-0.8B-MNN 'Why is the sky blue?'"   # one answer from another model
+```
+
+- `scripts/llm-chat.sh` is installed on the phone too, as `~/mnn/llm-chat.sh`, with the
+  same options: `-m` model, `-t` let the model think, `-c` CPU instead of GPU,
+  `-n` longest answer, `-l` list the models, `-h` help.
+- Converting a 9B model downloads 19 GB of original weights to `work/llm/<name>/hf` and
+  needs about 18 GB of RAM plus swap on the PC; it takes about 20 minutes.
+  `DELETE_HF=1` removes the download afterwards.
+- The patch (`scripts/mnn/`): rusticl cannot link `sin`, `cos` and `tan` from Mesa's
+  libclc, and Qwen3.5 models compute them on the GPU. Without the patch MNN stops with
+  `nir_shader not fully linked`.
+- The converter is built from the same MNN commit as the exporter. The converter in the
+  `MNN` pip package is older and leaves a weights file of a few MB without any error.
+
 ### Speed and limits
 
 **Measured speed** (tokens per second, 4-bit models; generation is what you wait for):
@@ -321,10 +346,24 @@ LD_PRELOAD=~/MNN/build/source/backend/opencl/libMNN_CL.so ~/MNN/build/llm_demo g
 |---|---|---|---|
 | Qwen3-4B (2.3 GB) | prompt 31, generation **6** | prompt 35, generation 9.1 | prompt 42, generation 9.7 |
 | Qwen3-8B (5 GB, peak RAM 5.5 GB) | prompt 19, generation **3.8** | prompt 19, generation 5.2 | prompt 14, generation 4.0 |
+| Ornith-1.5-9B (Qwen3.5, 4.5 GB) | prompt 22, generation **3.7** | prompt 17, generation 5.0 | prompt 7.0, generation 3.6 |
 
 The GPU leaves the CPU almost idle (about 11 % load while generating), so it suits a
 model that runs next to other services, or a second model at the same time. The CPU
 is still faster at generating on its own.
+
+**Heat** (Ornith-1.5-9B, about 10 minutes of load, room temperature): on the GPU
+the hottest CPU sensor stays near 50 °C on average and peaks at 73 °C. On the CPU,
+MNN and llama.cpp both average 78 °C and peak at 86 °C. Neither throttled: the trip
+points are 85 °C and 90 °C, and the clocks stayed at their maximum.
+
+**Answers** (12 short questions with one right answer, greedy decoding, thinking
+off): MNN CPU 11, MNN GPU 10, llama.cpp Q4_0 9. All three wrote working `is_prime`
+and `fib` functions. The GPU computes in fp16, so its greedy answers can differ from
+the CPU's.
+
+llama.cpp puts its threads on the slow cores unless it is pinned with
+`taskset -c 4-7` (or `docker run --cpuset-cpus 4-7`).
 
 **Limits:**
 
@@ -376,6 +415,9 @@ make ssh            log in (CMD='...' runs one command)
 make wifi-ip        save the phone's Wi-Fi IP for make ssh
 make update         replace the running system with the new build
 make deploy-kernel  push only a new kernel
+make mnn            build the GPU LLM engine (MNN) and install it on the phone
+make llm-convert    convert a Hugging Face LLM (MODEL=...) and install it on the phone
+make chat           chat with an LLM on the phone's GPU (ARGS='...')
 make shell          shell in the build container
 make clean          remove build outputs
 ```
@@ -398,9 +440,9 @@ Makefile              entry point
 versions.env          pinned upstream versions
 config/server.config  kernel config additions for a server (containers, netfilter, wireguard)
 initramfs/            update hook added to the r8q-arch initramfs
-patches/              kernel patches (MAX77705 charge limit)
+patches/              kernel patches (MAX77705 charge limit, GPU zap shader region)
 overlay/              files copied into the Ubuntu rootfs
-scripts/              build, flash, install and update steps
+scripts/              build, flash, install and update steps; LLM on the GPU (mnn-build, llm-convert, llm-chat)
 windows/              USB bridge helper for WSL
 ```
 

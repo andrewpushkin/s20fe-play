@@ -12,6 +12,10 @@
 #   make deploy-kernel  push a rebuilt kernel to the running phone
 #   make update       replace the running phone's Ubuntu with the new build over
 #                     ssh (rootfs + kernel; keeps /home, host keys, passwords)
+#   make mnn          build the GPU LLM engine (MNN) and install it on the phone
+#   make llm-convert MODEL=ornith-ai/Ornith-1.5-9B
+#                     convert a Hugging Face LLM for the GPU and install it on the phone
+#   make chat         chat with the LLM on the phone's GPU (ARGS="-m NAME", ARGS="'question'")
 #
 # Everything except the USB bridge and ssh runs inside the builder container.
 
@@ -34,12 +38,12 @@ WORKDIRS    = mkdir -p work/out work/.home work/.adb
 
 OUT := work/out
 
-.PHONY: help all build image config usb usb-status info download flash flash-os images install net tether \
+.PHONY: help all build image config usb usb-status info download flash flash-os images install net tether mnn llm-convert chat \
         ssh wifi-ip deploy-kernel update kernel uefi vbmeta rootfs rootfs-base shell clean distclean
 .DEFAULT_GOAL := help
 
 help:
-	@sed -n '2,16p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '2,20p' Makefile | sed 's/^# \{0,1\}//'
 
 all: build
 
@@ -121,6 +125,17 @@ tether:
 
 ssh:
 	@./scripts/ssh.sh $(CMD)
+
+# ---------- LLM on the GPU (MNN) ----------
+mnn:
+	./scripts/mnn-build.sh
+
+llm-convert:
+	@[ -n "$(MODEL)" ] || { echo 'usage: make llm-convert MODEL=<huggingface-repo> [LLM_NAME=<name-on-phone>]'; exit 1; }
+	./scripts/llm-convert.sh $(MODEL) $(LLM_NAME)
+
+chat:
+	@./scripts/llm-chat.sh $(ARGS)
 
 # remember the phone's Wi-Fi address (asked over USB) for later `make ssh`
 wifi-ip:
