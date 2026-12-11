@@ -378,6 +378,63 @@ llama.cpp puts its threads on the slow cores unless it is pinned with
 - **NPU and DSP.** Mainline Linux has no driver for the SM8250 NPU, and the Hexagon 698
   DSP is older than what the existing LLM backends support.
 
+### Crashes when memory runs out
+
+The phone can freeze and restart by itself when its RAM is almost full **and** the disk is
+busy at the same time. Loading a large model does exactly that: the 5 GB weights file is
+read from disk while the loaded copy fills RAM. Light use is not affected: two hours of
+nonstop generation with Ornith-9B on the GPU ran without a problem.
+
+**What it looks like.** One CPU core stops in hardware and does not even answer an NMI.
+The disk and the I2C bus stall at the same moment, so nothing reaches the journal. After
+21 s the kernel's RCU watchdog notices the dead core and panics, and the phone restarts
+10 s later (`/etc/sysctl.d/60-r8q-server.conf`). Only the screen shows the messages:
+`rcu_preempt detected stalls on CPUs`, then `geni_i2c ... Timeout` and
+`ufshcd ... timedout waiting for doorbell to clear`. Very rarely the phone stays
+frozen; then hold Volume Down + Power.
+
+**What triggers it** (each line tested on its own; "crash" means within 2 minutes):
+
+| Test | Result |
+|---|---|
+| RAM nearly full, swap on the disk (a program filling 7.7 GB over and over) | crash, 9 of 9 runs |
+| RAM nearly full, reading the 5 GB weights file through the page cache, swap in RAM (zram) | crash |
+| RAM nearly full, swap in RAM (zram), no disk traffic | no crash, 7 min |
+| RAM nearly full, no swap, little disk traffic | no crash, 5 min |
+| Disk reads at full speed (1.7 GB/s, `O_DIRECT`) and heavy RAM traffic, RAM not full | no crash, 4 min |
+
+Not the cause, each ruled out by its own test: a bad RAM page (every page read by the
+CPU, and every movable 2 MB block written by the disk controller), UFS clock scaling and
+clock gating, the CMA pools, Wi-Fi (driver unloaded), the GPU and system cache drivers
+(not loaded), the CPU frequency governor, deep CPU idle, pseudo-NMI, and strict versus
+lazy IOMMU invalidation. An NMI sampler caught the last moments of three frozen cores.
+Each was in ordinary memory-management code, a few milliseconds after sending a disk
+request through the IOMMU. The fault looks like it is in the SoC or its firmware;
+nothing in the kernel stands out.
+
+**What the build does about it:**
+
+- `/etc/sysctl.d/60-r8q-server.conf` keeps a 256 MB reserve of free memory and wakes the
+  kernel's background reclaim earlier (`vm.min_free_kbytes = 262144`,
+  `vm.watermark_scale_factor = 400`). With this, the swap test above ran 16 minutes
+  (416 GB of swap writes) without a crash.
+- `llm-chat.sh` keeps the model's files out of the page cache while the model loads
+  (`posix_fadvise(DONTNEED)` every 0.25 s for 5 minutes). The data is already copied
+  into MNN's buffers, so nothing is read twice.
+
+With both, repeated GPU loads of Ornith-9B (llm_bench with `-load true`, several loads
+per run) went 37 minutes before a crash, against about 3.5 minutes without them. That
+is better, not fixed. In practice:
+
+- Load a model once and keep the chat open; do not reload in a loop.
+- Do not start other memory-hungry programs while a model is loading.
+- A smaller model leaves more room: Qwen3-4B needs 2.3 GB instead of 4.5 GB.
+- Swap on the disk makes a full RAM much worse. `SWAP_SIZE=0` in `config.env` turns
+  it off; a full RAM then ends with the OOM killer instead.
+
+The test tools (an NMI sampler that prints the last moments of a frozen core, a log
+server that keeps working while RAM is full, RAM and DMA sweeps) are in `tools/wedge/`.
+
 ## Configuration (`config.env`)
 
 | Variable | Meaning |
@@ -443,6 +500,7 @@ initramfs/            update hook added to the r8q-arch initramfs
 patches/              kernel patches (MAX77705 charge limit, GPU zap shader region)
 overlay/              files copied into the Ubuntu rootfs
 scripts/              build, flash, install and update steps; LLM on the GPU (mnn-build, llm-convert, llm-chat)
+tools/wedge/          tools used to study the crashes when memory runs out
 windows/              USB bridge helper for WSL
 ```
 

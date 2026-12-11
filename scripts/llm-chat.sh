@@ -46,6 +46,25 @@ c.setdefault("jinja", {}).setdefault("context", {})["enable_thinking"] = think =
 json.dump(c, open(dst, "w"), indent=2)
 EOF
 
+# While the model loads, keep its files out of the page cache. MNN reads the weights with
+# plain buffered reads, so a 5 GB model also lands in the page cache while the loaded copy
+# fills RAM. That near-full memory plus disk reads is what freezes a core on this phone
+# (README, "Crashes when memory runs out"). The dropper exits after 5 minutes or with us.
+python3 - "$D" 300 <<'EOF' &
+import os, sys, time
+d, end = sys.argv[1], time.time() + float(sys.argv[2])
+files = [os.path.join(d, f) for f in os.listdir(d) if os.path.isfile(os.path.join(d, f))]
+while time.time() < end and os.getppid() != 1:
+    for f in files:
+        try:
+            fd = os.open(f, os.O_RDONLY)
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            os.close(fd)
+        except OSError:
+            pass
+    time.sleep(0.25)
+EOF
+
 export LD_LIBRARY_PATH=~/mnn
 # without the OpenCL library preloaded MNN silently falls back to the CPU
 [ "$BACKEND" = opencl ] && export LD_PRELOAD=~/mnn/libMNN_CL.so
