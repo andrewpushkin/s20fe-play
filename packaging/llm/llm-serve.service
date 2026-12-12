@@ -1,0 +1,15 @@
+[Unit]
+Description=LLM on the GPU behind an OpenAI-compatible API (llm-serve)
+
+[Service]
+# options for llm-serve (llm-serve -h), e.g. LLM_SERVE_ARGS=-m Qwen3.5-9B-MNN -k secret
+EnvironmentFile=-%h/.config/llm-serve.conf
+# the GPU driver is loaded late in boot (s20fe-gpu.service)
+ExecStartPre=/bin/sh -c 'for i in $(seq 300); do [ -e /dev/dri/renderD128 ] && exit 0; sleep 1; done; exit 1'
+ExecStart=/usr/bin/llm-serve $LLM_SERVE_ARGS
+Restart=on-failure
+RestartSec=60
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=default.target

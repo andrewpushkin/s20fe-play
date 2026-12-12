@@ -19,6 +19,8 @@
 #   make llm-convert MODEL=ornith-ai/Ornith-1.5-9B
 #                     convert a Hugging Face LLM for the GPU and install it on the phone
 #   make chat         chat with the LLM on the phone's GPU (ARGS="-m NAME", ARGS="'question'")
+#   make serve        serve the LLM from the phone's GPU over the OpenAI API, for any chat app
+#                     (ARGS="-t -k KEY ...", see scripts/llm-serve.sh -h; ARGS=stop stops it)
 #
 # Everything except the USB bridge and ssh runs inside the builder container.
 
@@ -42,7 +44,7 @@ WORKDIRS    = mkdir -p work/out work/.home work/.adb
 OUT := work/out
 MNN_RT := work/mnn/phone/llm_demo
 
-.PHONY: help all build image config usb usb-status info download flash flash-os images install net tether mnn llm-convert chat \
+.PHONY: help all build image config usb usb-status info download flash flash-os images install net tether mnn llm-convert chat serve \
         debs addons-deb kernel-deb llm-deb install-debs \
         ssh wifi-ip deploy-kernel update kernel uefi vbmeta rootfs rootfs-base shell clean distclean
 .DEFAULT_GOAL := help
@@ -163,6 +165,9 @@ llm-convert:
 
 chat:
 	@./scripts/llm-chat.sh $(ARGS)
+
+serve:
+	@./scripts/llm-serve.sh $(ARGS)
 
 # remember the phone's Wi-Fi address (asked over USB) for later `make ssh`
 wifi-ip:

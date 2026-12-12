@@ -39,6 +39,12 @@ MNN=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 D=~/models/$MODEL
 [ -f "$D/config.json" ] || { echo "no model $D (models: $(ls ~/models | tr '\n' ' '))" >&2; exit 1; }
 [ -x "$MNN/llm_demo" ] || { echo "MNN is not installed: sudo apt install s20fe-llm (or make mnn on the PC)" >&2; exit 1; }
+# Two copies of a 9B model do not fit in the phone's 8 GB, and running out of memory freezes it.
+if pgrep -x mnncli >/dev/null; then
+  echo "llm-serve has a model loaded: use it at http://$(hostname):8000 (any OpenAI client)," >&2
+  echo "or stop it first: systemctl --user stop llm-serve" >&2
+  exit 1
+fi
 
 # per-run config next to the model (MNN resolves the model files relative to the config file)
 CFG=$D/chat-$BACKEND-think_$THINK.json

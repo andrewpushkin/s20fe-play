@@ -40,11 +40,14 @@ for p in "$HERE"/scripts/mnn/*.patch; do
 done
 
 # ---- build images ----
-log "docker image $CROSS_IMAGE (aarch64 cross toolchain)"
+log "docker image $CROSS_IMAGE (aarch64 cross toolchain, arm64 OpenSSL for the API server)"
 docker build -q -t "$CROSS_IMAGE" - >/dev/null <<'EOF'
 FROM ubuntu:26.04
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-      g++-aarch64-linux-gnu cmake ninja-build >/dev/null && rm -rf /var/lib/apt/lists/*
+RUN sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources && \
+    printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: resolute resolute-updates resolute-security\nComponents: main universe\nArchitectures: arm64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+      > /etc/apt/sources.list.d/ports.sources && dpkg --add-architecture arm64 && \
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+      g++-aarch64-linux-gnu cmake ninja-build libssl-dev:arm64 >/dev/null && rm -rf /var/lib/apt/lists/*
 EOF
 if [ "$RUNTIME_ONLY" = 0 ]; then
 log "docker image $EXPORT_IMAGE (model export: torch, transformers, MNN python tools)"
@@ -73,10 +76,26 @@ docker run --rm -u "$UG" -v "$M:/m" "$CROSS_IMAGE" sh -ec '
   cmake --build /m/build-arm64 -j"$(nproc)" >/m/build-arm64.log' \
   || die "arm64 build failed, see work/mnn/build-arm64.log"
 
+# ---- the OpenAI/Anthropic-compatible server (mnncli serve), linked against the runtime above ----
+# libMNN_CL.so is linked in by name so the GPU backend loads without LD_PRELOAD.
+log "building mnncli (the API server)"
+docker run --rm -u "$UG" -v "$M:/m" "$CROSS_IMAGE" sh -ec '
+  B=/m/build-arm64
+  cmake -S /m/src/apps/mnncli -B /m/build-mnncli -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+    -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
+    -DCMAKE_LIBRARY_ARCHITECTURE=aarch64-linux-gnu -DCMAKE_SKIP_RPATH=ON \
+    -DMNN_SOURCE_DIR=/m/src -DMNN_BUILD_DIR=$B \
+    "-DMNN_LIBRARY=$B/libllm.so;$B/express/libMNN_Express.so;$B/tools/cv/libMNNOpenCV.so;$B/tools/audio/libMNNAudio.so;$B/libMNN.so" \
+    "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--no-as-needed $B/source/backend/opencl/libMNN_CL.so -Wl,--as-needed" \
+    >/m/cmake-mnncli.log 2>&1
+  cmake --build /m/build-mnncli -j"$(nproc)" >/m/build-mnncli.log' \
+  || die "mnncli build failed, see work/mnn/build-mnncli.log"
+
 # ---- stage the runtime for the package ----
 B="$M/build-arm64"
 rm -rf "$M/phone" && mkdir -p "$M/phone"
-cp "$B"/llm_demo "$B"/llm_bench "$B"/libllm.so "$B"/libMNN.so "$B"/express/libMNN_Express.so \
+cp "$B"/llm_demo "$B"/llm_bench "$M"/build-mnncli/mnncli "$B"/libllm.so "$B"/libMNN.so "$B"/express/libMNN_Express.so \
    "$B"/tools/cv/libMNNOpenCV.so "$B"/tools/audio/libMNNAudio.so \
    "$B"/source/backend/opencl/libMNN_CL.so "$M/phone/"
 log "runtime staged in work/mnn/phone: $(ls "$M/phone" | tr '\n' ' ')"

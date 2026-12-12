@@ -411,6 +411,70 @@ make chat ARGS="-m Qwen3.5-0.8B-MNN 'Why is the sky blue?'"   # one answer from 
 - The converter is built from the same MNN commit as the exporter. The converter in the
   `MNN` pip package is older and leaves a weights file of a few MB without any error.
 
+### LLM server: the model in any chat app (OpenAI API)
+
+`llm-serve` runs the model on the GPU behind the standard **OpenAI API**, so any app,
+SDK or tool that can talk to OpenAI (or to an "OpenAI-compatible" server) can use it:
+Open WebUI, LibreChat, Jan, Chatbox, AnythingLLM, Continue, the `openai` Python and JS
+packages, LangChain and so on. The **Anthropic Messages API** works too (`/v1/messages`).
+
+```sh
+make serve                       # on the PC: start it on the phone, print the address
+make serve ARGS="-t -k secret"   # think by default, require an API key
+make serve ARGS=stop             # stop it and free the RAM
+```
+
+It runs as the systemd user service `llm-serve.service` (from `s20fe-llm`), so it starts
+again after a reboot; on the phone, `systemctl --user stop|start|status llm-serve` and
+`journalctl --user -u llm-serve` manage it, and `~/.config/llm-serve.conf` holds its
+options (`LLM_SERVE_ARGS=...`, see `llm-serve -h`). In an app, set:
+
+| Setting | Value |
+|---|---|
+| Base URL | `http://<phone>:8000/v1` |
+| API key | anything, or the `-k` key |
+| Model | `Ornith-1.5-9B` (any name works: one model is served) |
+
+```sh
+curl http://s20fe:8000/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model": "Ornith-1.5-9B", "messages": [{"role": "user", "content": "Hello!"}]}'
+```
+
+Open `http://<phone>:8000/` in a browser for a minimal built-in chat page.
+
+**Why MNN and not llama.cpp, vLLM or Ollama.** Only MNN runs this GPU well. llama.cpp's
+OpenCL backend refuses the Adreno 650; patched to accept it, it gives only `????`
+(NaN) for Qwen3.5 models and is 4 times slower. Its Vulkan backend runs at under 1
+token/s. Ollama and LM Studio are built on llama.cpp, so they have the same problem.
+vLLM has no backend for mobile GPUs at all. MNN's own server (`mnncli serve`), with this
+project's patches (`scripts/mnn/0002-*`, `0003-*`), speaks the same API as those servers:
+
+- **Chats are fast after the first turn.** The KV cache stays between requests, and a
+  request that continues the previous conversation prefills only its new tokens, as
+  llama-server does. Usage reports them as `prompt_tokens_details.cached_tokens`. A new
+  or edited conversation is prefilled in full (about 20 tokens/s, so a 2000-token chat
+  takes about 100 s).
+- **Thinking** is off by default (`-t` turns it on) and each request can choose:
+  `"chat_template_kwargs": {"enable_thinking": true}` (as with vLLM and llama-server),
+  `"reasoning_effort"`, or Anthropic's `"thinking"`. The reasoning comes back apart from
+  the answer, as `reasoning_content` (or Anthropic `thinking` blocks), which Open WebUI
+  and most apps show folded.
+- `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`,
+  `max_tokens`, streaming and `stream_options.include_usage` work. Options it cannot
+  honour (`stop`, `seed`, `response_format`, `logit_bias`) are ignored, as llama-server
+  and Ollama do, instead of failing the request.
+
+**Limits.** One request at a time (others wait). No tool or function calling (requests
+with `tools` get HTTP 400). Text only by default: `-v` accepts images too, but the vision
+encoder costs 250 MB more RAM. Conversations are capped at 8192 tokens (`-x`); past that
+the request fails with `context_length_exceeded` and a new chat is needed.
+
+**RAM.** The loaded model holds about 5.3 GB of the phone's 7.4 GB, so `llm-chat` (and
+anything else that loads a model) refuses to run while the server is up. Stop it first
+with `make serve ARGS=stop`. The server prefills long prompts in 128-token pieces, which
+keeps its GPU buffers from growing past about 300 MB above the weights. See
+[Crashes when memory runs out](#crashes-when-memory-runs-out).
+
 ### Speed and limits
 
 **Measured speed** (tokens per second, 4-bit models; generation is what you wait for):

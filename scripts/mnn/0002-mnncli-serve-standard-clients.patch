@@ -1,0 +1,518 @@
+mnncli serve for standard OpenAI/Anthropic clients on a phone (s20fe-play):
+
+- Text chats use MNN's prompt cache (with reuse_kv), so a chat's next turn prefills only its
+  new tokens instead of the whole history; image requests still reset the KV state.
+- Options a small local server cannot honour (stop, seed, response_format, logit_bias, ...)
+  are ignored like llama-server and Ollama do, instead of failing the request with 400;
+  presence/frequency/repetition penalties and min_p are passed to MNN's sampler. Any model
+  name is accepted (one model is served); the "developer" role is read as "system".
+- Reasoning: chat_template_kwargs.enable_thinking, enable_thinking, reasoning_effort and
+  Anthropic's thinking choose it per request; the reasoning is returned apart from the
+  answer (reasoning_content / thinking blocks) as vLLM and llama-server do.
+- context_length in the config caps the conversation like llama-server's n_ctx
+  (400 context_length_exceeded), and the answer is clamped to fit.
+- usage reports cached prompt tokens; the build finds MNN's internal headers (source/).
+
+diff --git a/apps/mnncli/CMakeLists.txt b/apps/mnncli/CMakeLists.txt
+index a201153..5d77ef8 100644
+--- a/apps/mnncli/CMakeLists.txt
++++ b/apps/mnncli/CMakeLists.txt
+@@ -117,6 +117,7 @@ target_include_directories(mnncli PRIVATE
+     ${MNN_SOURCE_DIR}/include
+     ${MNN_SOURCE_DIR}/transformers/llm/engine/include
+     ${MNN_SOURCE_DIR}/transformers/llm/engine/src
++    ${MNN_SOURCE_DIR}/source
+     ${MNN_SOURCE_DIR}/tools/cv/include
+     ${MNN_SOURCE_DIR}/3rd_party
+     ${OPENSSL_INCLUDE_DIR}
+diff --git a/apps/mnncli/src/mnncli_server.cpp b/apps/mnncli/src/mnncli_server.cpp
+index 4ce5347..f66d697 100644
+--- a/apps/mnncli/src/mnncli_server.cpp
++++ b/apps/mnncli/src/mnncli_server.cpp
+@@ -5,12 +5,14 @@
+ #include "mnncli_server.hpp"
+ #include "chat_page.hpp"
+ #include "omni.hpp"
++#include <algorithm>
+ #include <atomic>
+ #include <climits>
+ #include <cmath>
+ #include <cstdio>
+ #include <ctime>
+ #include <filesystem>
++#include <functional>
+ #include <regex>
+ #include <set>
+ #include <cv/imgcodecs.hpp>
+@@ -33,13 +35,88 @@ using MNN::Transformer::MultimodalPrompt;
+ 
+ struct Request {
+     MultimodalPrompt prompt;
++    MNN::Transformer::ChatMessages messages;
+     json sampler = json::object();
+     bool stream = false;
+     bool include_usage = false;
++    bool thinking = false;
+     int max_tokens = -1;
+ };
+ 
++// Splits a reasoning model's output at "</think>": text before it is reasoning, text after it the answer.
++// Holds back a possible partial tag so a tag split across stream chunks is still found.
++class ThinkSplitter {
++public:
++    explicit ThinkSplitter(bool thinking) : mThinking(thinking) {}
++    void feed(const std::string& text, const std::function<void(const std::string&, bool)>& emit) {
++        if (!mThinking) {
++            answer(text, emit);
++            return;
++        }
++        mPending += text;
++        static const std::string kOpen = "<think>", kClose = "</think>";
++        if (!mStarted) {
++            const auto first = mPending.find_first_not_of(" \n");
++            if (first == std::string::npos)
++                return;
++            if (mPending.compare(first, kOpen.size(), kOpen, 0, std::min(kOpen.size(), mPending.size() - first)) == 0) {
++                if (mPending.size() - first < kOpen.size())
++                    return;
++                mPending.erase(0, first + kOpen.size());
++            }
++            mStarted = true;
++        }
++        const auto end = mPending.find(kClose);
++        if (end != std::string::npos) {
++            if (end > 0)
++                emit(mPending.substr(0, end), true);
++            auto rest = mPending.substr(end + kClose.size());
++            mPending.clear();
++            mThinking = false;
++            mTrimAnswer = true;
++            answer(rest, emit);
++            return;
++        }
++        size_t keep = 0;
++        for (size_t n = std::min(kClose.size() - 1, mPending.size()); n > 0; --n) {
++            if (mPending.compare(mPending.size() - n, n, kClose, 0, n) == 0) {
++                keep = n;
++                break;
++            }
++        }
++        if (mPending.size() > keep) {
++            emit(mPending.substr(0, mPending.size() - keep), true);
++            mPending.erase(0, mPending.size() - keep);
++        }
++    }
++    void finish(const std::function<void(const std::string&, bool)>& emit) {
++        if (!mPending.empty())
++            emit(mPending, mThinking);
++        mPending.clear();
++    }
++
++private:
++    // The answer after "</think>" starts with blank lines; drop them even when they arrive in later chunks.
++    void answer(std::string text, const std::function<void(const std::string&, bool)>& emit) {
++        if (mTrimAnswer) {
++            const auto first = text.find_first_not_of('\n');
++            if (first == std::string::npos)
++                return;
++            text.erase(0, first);
++            mTrimAnswer = false;
++        }
++        if (!text.empty())
++            emit(text, false);
++    }
++    bool mThinking;
++    bool mTrimAnswer = false;
++    bool mStarted = false;
++    std::string mPending;
++};
++
+ struct Result {
++    bool too_long = false;
++    int cached_tokens = 0;
+     int prompt_tokens = 0;
+     int completion_tokens = 0;
+     int decode_tokens = 0;
+@@ -195,14 +272,40 @@ bool validMediaReferences(const MultimodalPrompt& prompt) {
+     return true;
+ }
+ 
+-bool parseRequest(Llm* llm, const json& body, const std::string& model, bool anthropic, bool vision, Request& request,
+-                  std::string& error) {
++// Whether the request asks for reasoning, in any of the common spellings; keeps `thinking` when it does not say.
++bool requestedThinking(const json& body, bool& thinking) {
++    if (body.contains("chat_template_kwargs") && body["chat_template_kwargs"].is_object() &&
++        body["chat_template_kwargs"].contains("enable_thinking") &&
++        body["chat_template_kwargs"]["enable_thinking"].is_boolean()) {
++        thinking = body["chat_template_kwargs"]["enable_thinking"].get<bool>();
++        return true;
++    }
++    if (body.contains("enable_thinking") && body["enable_thinking"].is_boolean()) {
++        thinking = body["enable_thinking"].get<bool>();
++        return true;
++    }
++    if (body.contains("reasoning_effort") && body["reasoning_effort"].is_string()) {
++        const auto effort = body["reasoning_effort"].get<std::string>();
++        thinking = effort != "none" && effort != "minimal";
++        return true;
++    }
++    if (body.contains("thinking") && body["thinking"].is_object() && body["thinking"].contains("type") &&
++        body["thinking"]["type"].is_string()) {
++        thinking = body["thinking"]["type"] != "disabled";
++        return true;
++    }
++    return false;
++}
++
++bool parseRequest(Llm* llm, const json& body, const std::string& model, bool anthropic, bool vision,
++                  bool default_thinking, Request& request, std::string& error) {
+     if (!body.is_object()) {
+         error = "Request body must be a JSON object";
+         return false;
+     }
+-    if (!body.contains("model") || !body["model"].is_string() || body["model"].get<std::string>() != model) {
+-        error = "Model not found; this server serves " + model;
++    // One chat model is served; like llama-server, answer whatever model name the client was configured with.
++    if (body.contains("model") && !body["model"].is_string()) {
++        error = "model must be a string";
+         return false;
+     }
+     if (body.contains("stream") && !body["stream"].is_boolean()) {
+@@ -210,28 +313,22 @@ bool parseRequest(Llm* llm, const json& body, const std::string& model, bool ant
+         return false;
+     }
+     request.stream = body.value("stream", false);
+-    const char* unsupported[] = {"stop",
+-                                 "stop_sequences",
+-                                 "response_format",
+-                                 "seed",
+-                                 "presence_penalty",
+-                                 "frequency_penalty",
+-                                 "logit_bias",
+-                                 "logprobs",
+-                                 "top_logprobs",
+-                                 "service_tier",
+-                                 "thinking",
+-                                 "output_config",
+-                                 "tool_choice",
+-                                 "parallel_tool_calls",
+-                                 "functions",
+-                                 "function_call"};
+-    for (const auto* field : unsupported) {
++    // Options a small local server cannot honour are ignored (as llama-server and Ollama do) so standard
++    // clients keep working; only function calling, which would change the reply's shape, is refused.
++    for (const auto* field : {"functions", "function_call"}) {
+         if (body.contains(field) && !body[field].is_null()) {
+             error = std::string("Unsupported parameter: ") + field;
+             return false;
+         }
+     }
++    request.thinking = default_thinking;
++    requestedThinking(body, request.thinking);
++    for (const auto* field : {"presence_penalty", "frequency_penalty", "repetition_penalty", "min_p"}) {
++        if (body.contains(field) && body[field].is_number())
++            request.sampler[field] = body[field].get<double>();
++    }
++    json penalties = request.sampler;
++    request.sampler = json::object();
+     if (body.contains("tools") && !body["tools"].is_null() && (!body["tools"].is_array() || !body["tools"].empty())) {
+         error = "Tool calling is not supported";
+         return false;
+@@ -274,19 +371,14 @@ bool parseRequest(Llm* llm, const json& body, const std::string& model, bool ant
+             request.sampler["mixed_samplers"] = steps;
+         }
+     }
++    request.sampler.update(penalties);
+     if (body.contains("n") && !body["n"].is_null() && body["n"] != 1) {
+         error = "Only n=1 is supported";
+         return false;
+     }
+-    if (body.contains("stream_options") && !body["stream_options"].is_null()) {
+-        const auto& options = body["stream_options"];
+-        if (anthropic || !request.stream || !options.is_object() || options.size() != 1 ||
+-            !options.contains("include_usage") || !options["include_usage"].is_boolean()) {
+-            error = "Only stream_options.include_usage is supported for streaming chat";
+-            return false;
+-        }
+-        request.include_usage = options["include_usage"].get<bool>();
+-    }
++    if (!anthropic && request.stream && body.contains("stream_options") && body["stream_options"].is_object() &&
++        body["stream_options"].contains("include_usage") && body["stream_options"]["include_usage"].is_boolean())
++        request.include_usage = body["stream_options"]["include_usage"].get<bool>();
+     if (body.contains("max_tokens") && body.contains("max_completion_tokens") && !body["max_tokens"].is_null() &&
+         !body["max_completion_tokens"].is_null()) {
+         error = "Specify only one token limit";
+@@ -327,7 +419,9 @@ bool parseRequest(Llm* llm, const json& body, const std::string& model, bool ant
+             error = "Each message requires a role and text content";
+             return false;
+         }
+-        const auto role = message["role"].get<std::string>();
++        auto role = message["role"].get<std::string>();
++        if (role == "developer" && !anthropic)
++            role = "system";
+         if (role != "user" && role != "assistant" && (anthropic || role != "system")) {
+             error = "Unsupported message role: " + role;
+             return false;
+@@ -338,11 +432,14 @@ bool parseRequest(Llm* llm, const json& body, const std::string& model, bool ant
+             return false;
+         }
+         std::string content;
+-        if (!messageContent(message["content"], anthropic, vision, request, content, error))
++        if (!(role == "assistant" && message["content"].is_null()) &&
++            !messageContent(message["content"], anthropic, vision, request, content, error))
+             return false;
+         messages.emplace_back(role, content);
+     }
++    llm->set_config(json({{"jinja", {{"context", {{"enable_thinking", request.thinking}}}}}}).dump());
+     request.prompt.prompt_template = llm->apply_chat_template(messages);
++    request.messages = messages;
+     if (!validMediaReferences(request.prompt)) {
+         error = "Raw media references are not supported; use image content blocks";
+         return false;
+@@ -357,29 +454,52 @@ json samplerDefaults(const std::string& model_config) {
+             {"mixed_samplers", config.mixed_samplers()},
+             {"temperature", config.temperature()},
+             {"top_k", config.topK()},
+-            {"top_p", config.topP()}};
++            {"top_p", config.topP()},
++            {"min_p", config.minP()},
++            {"presence_penalty", config.presence_penalty()},
++            {"frequency_penalty", config.frequency_penalty()},
++            {"repetition_penalty", config.repetition_penalty()},
++            {"max_new_tokens", config.max_new_tokens()}};
+ }
+ 
+ Result generate(
+-    Llm* llm, const Request& request, const json& defaults, const std::function<void(const std::string&)>& on_text,
++    Llm* llm, const Request& request, const json& defaults, bool prompt_cache, int context_length, const std::function<void(const std::string&)>& on_text,
+     const std::function<void(size_t)>& on_ready = [](size_t) {}) {
+     Result result;
+     Utf8StreamProcessor processor(on_text);
+     LlmStreamBuffer buffer([&](const char* data, size_t size) { processor.processStream(data, size); });
+     std::ostream output(&buffer);
+-    // Each HTTP request contains its own full history; never reuse another client's KV state.
+-    llm->reset();
+     auto settings = defaults;
+     settings.update(request.sampler);
++    settings["jinja"] = {{"context", {{"enable_thinking", request.thinking}}}};
+     if (!llm->set_config(settings.dump()))
+         return result;
+     auto ids = llm->tokenizer_encode(request.prompt, !llm->has_chat_template());
+     if (ids.empty())
+         return result;
++    result.prompt_tokens = static_cast<int>(ids.size());
++    // The KV cache grows with the conversation and shares the phone's RAM; cap it like llama-server's n_ctx.
++    int max_tokens = request.max_tokens > 0 ? request.max_tokens : defaults.value("max_new_tokens", 512);
++    if (context_length > 0) {
++        if (result.prompt_tokens >= context_length) {
++            result.too_long = true;
++            return result;
++        }
++        max_tokens = std::min(max_tokens, context_length - result.prompt_tokens);
++    }
+     on_ready(ids.size());
+-    llm->response(ids, &output, "", request.max_tokens);
++    if (request.prompt.images.empty() && prompt_cache) {
++        // Text chats go through MNN's prompt cache: when this history extends the previous one (the usual
++        // next turn of a chat) only the new tokens are prefilled, otherwise the KV state is rebuilt.
++        llm->response(request.messages, &output, "", max_tokens);
++    } else {
++        // Each HTTP request contains its own full history; never reuse another client's KV state.
++        llm->reset();
++        llm->response(ids, &output, "", max_tokens);
++    }
+     const auto* context = llm->getContext();
+-    result.prompt_tokens = context->prompt_len;
++    result.prompt_tokens = static_cast<int>(ids.size());
++    result.cached_tokens = std::max(0, static_cast<int>(ids.size()) - context->prompt_len);
+     result.completion_tokens = static_cast<int>(context->output_tokens.size());
+     result.decode_tokens = result.completion_tokens;
+     if (!context->output_tokens.empty() && context->status == LlmStatus::NORMAL_FINISHED)
+@@ -398,6 +518,24 @@ json generationTimings(const Result& result) {
+             {"vision_ms", result.vision_us / 1000.0}};
+ }
+ 
++std::string contextError(const Result& result, int context_length) {
++    return "This conversation is " + std::to_string(result.prompt_tokens) + " tokens, the server's context is " +
++           std::to_string(context_length) + ": start a new chat";
++}
++
++json openaiUsage(const Result& result) {
++    return {{"prompt_tokens", result.prompt_tokens},
++            {"completion_tokens", result.completion_tokens},
++            {"total_tokens", result.prompt_tokens + result.completion_tokens},
++            {"prompt_tokens_details", {{"cached_tokens", result.cached_tokens}}}};
++}
++
++json anthropicUsage(const Result& result) {
++    return {{"input_tokens", result.prompt_tokens - result.cached_tokens},
++            {"cache_read_input_tokens", result.cached_tokens},
++            {"output_tokens", result.completion_tokens}};
++}
++
+ bool successful(const Result& result) {
+     return result.status == LlmStatus::NORMAL_FINISHED || result.status == LlmStatus::MAX_TOKENS_FINISHED;
+ }
+@@ -444,6 +582,14 @@ bool MnncliServer::Start(Llm* llm, const std::string& model, const std::string&
+                 model_info[key] = config[key];
+         }
+     }
++    const bool prompt_cache = config.is_object() && config.value("prompt_cache", false);
++    const int context_length = config.is_object() ? config.value("context_length", 0) : 0;
++    bool default_thinking = true;
++    if (config.is_object() && config.contains("jinja") && config["jinja"].is_object() &&
++        config["jinja"].contains("context") && config["jinja"]["context"].is_object() &&
++        config["jinja"]["context"].contains("enable_thinking") &&
++        config["jinja"]["context"]["enable_thinking"].is_boolean())
++        default_thinking = config["jinja"]["context"]["enable_thinking"].get<bool>();
+     const auto created = static_cast<int64_t>(std::time(nullptr));
+     auto authorized = [&](const httplib::Request& req, httplib::Response& res, bool anthropic) {
+         if (api_key.empty() || req.get_header_value("Authorization") == "Bearer " + api_key ||
+@@ -571,20 +717,26 @@ bool MnncliServer::Start(Llm* llm, const std::string& model, const std::string&
+         {
+             std::lock_guard<std::mutex> lock(llm_mutex_);
+             MNN::Express::ExecutorScope scope(llm->getExecutor());
+-            valid_request = parseRequest(llm, body, model, anthropic, vision, request, error);
++            valid_request = parseRequest(llm, body, model, anthropic, vision, default_thinking, request, error);
+         }
+         if (!valid_request) {
+-            const bool missing_model = body.is_object() && body.contains("model") && body["model"].is_string() &&
+-                                       body["model"].get<std::string>() != model;
+-            sendError(res, missing_model ? 404 : 400, error, anthropic);
++            sendError(res, 400, error, anthropic);
+             return;
+         }
+         const auto id = responseId(anthropic ? "msg_" : "chatcmpl-");
+         const auto timestamp = static_cast<int64_t>(std::time(nullptr));
+         if (!request.stream) {
+             std::lock_guard<std::mutex> lock(llm_mutex_);
+-            std::string text;
+-            auto result = generate(llm, request, defaults, [&](const std::string& chunk) { text += chunk; });
++            std::string text, reasoning;
++            ThinkSplitter splitter(request.thinking);
++            auto collect = [&](const std::string& piece, bool thinking) { (thinking ? reasoning : text) += piece; };
++            auto result = generate(llm, request, defaults, prompt_cache, context_length,
++                                   [&](const std::string& chunk) { splitter.feed(chunk, collect); });
++            splitter.finish(collect);
++            if (result.too_long) {
++                sendError(res, 400, contextError(result, context_length), anthropic);
++                return;
++            }
+             if (!successful(result)) {
+                 sendError(res, 500, "Model generation failed", anthropic);
+                 return;
+@@ -599,7 +751,10 @@ bool MnncliServer::Start(Llm* llm, const std::string& model, const std::string&
+                     {"content", json::array({{{"type", "text"}, {"text", text}}})},
+                     {"stop_reason", finishReason(result, true)},
+                     {"stop_sequence", nullptr},
+-                    {"usage", {{"input_tokens", result.prompt_tokens}, {"output_tokens", result.completion_tokens}}}};
++                    {"usage", anthropicUsage(result)}};
++                if (!reasoning.empty())
++                    response["content"].insert(response["content"].begin(),
++                                               {{"type", "thinking"}, {"thinking", reasoning}, {"signature", ""}});
+             } else {
+                 response = {{"id", id},
+                             {"object", "chat.completion"},
+@@ -608,11 +763,10 @@ bool MnncliServer::Start(Llm* llm, const std::string& model, const std::string&
+                             {"choices", json::array({{{"index", 0},
+                                                       {"message", {{"role", "assistant"}, {"content", text}}},
+                                                       {"finish_reason", finishReason(result, false)}}})},
+-                            {"usage",
+-                             {{"prompt_tokens", result.prompt_tokens},
+-                              {"completion_tokens", result.completion_tokens},
+-                              {"total_tokens", result.prompt_tokens + result.completion_tokens}}},
++                            {"usage", openaiUsage(result)},
+                             {"mnn_timings", generationTimings(result)}};
++                if (!reasoning.empty())
++                    response["choices"][0]["message"]["reasoning_content"] = reasoning;
+             }
+             res.set_content(response.dump(), "application/json");
+             return;
+@@ -644,34 +798,54 @@ bool MnncliServer::Start(Llm* llm, const std::string& model, const std::string&
+                              {"stop_reason", nullptr},
+                              {"stop_sequence", nullptr},
+                              {"usage", {{"input_tokens", input_tokens}, {"output_tokens", 0}}}}}});
++            };
++            // Anthropic streams reasoning and answer as separate content blocks: open one when the kind changes.
++            int block = -1;
++            bool block_thinking = false;
++            auto openBlock = [&](bool thinking) {
++                if (block >= 0)
++                    sendEvent(sink, "content_block_stop", {{"type", "content_block_stop"}, {"index", block}});
++                ++block;
++                block_thinking = thinking;
++                json start = thinking ? json({{"type", "thinking"}, {"thinking", ""}})
++                                      : json({{"type", "text"}, {"text", ""}});
+                 sendEvent(sink, "content_block_start",
+-                          {{"type", "content_block_start"},
+-                           {"index", 0},
+-                           {"content_block", {{"type", "text"}, {"text", ""}}}});
++                          {{"type", "content_block_start"}, {"index", block}, {"content_block", start}});
++            };
++            auto emit = [&](const std::string& text, bool thinking) {
++                if (!anthropic) {
++                    openaiChunk({{thinking ? "reasoning_content" : "content", text}}, nullptr);
++                    return;
++                }
++                if (block < 0 || block_thinking != thinking)
++                    openBlock(thinking);
++                json delta = thinking ? json({{"type", "thinking_delta"}, {"thinking", text}})
++                                      : json({{"type", "text_delta"}, {"text", text}});
++                sendEvent(sink, "content_block_delta",
++                          {{"type", "content_block_delta"}, {"index", block}, {"delta", delta}});
+             };
++            ThinkSplitter splitter(request.thinking);
+             auto result = generate(
+-                llm, request, defaults,
+-                [&](const std::string& text) {
+-                    if (anthropic)
+-                        sendEvent(sink, "content_block_delta",
+-                                  {{"type", "content_block_delta"},
+-                                   {"index", 0},
+-                                   {"delta", {{"type", "text_delta"}, {"text", text}}}});
+-                    else
+-                        openaiChunk({{"content", text}}, nullptr);
+-                },
+-                ready);
+-            if (!successful(result)) {
++                llm, request, defaults, prompt_cache, context_length,
++                [&](const std::string& text) { splitter.feed(text, emit); }, ready);
++            splitter.finish(emit);
++            if (result.too_long) {
++                sendEvent(sink, anthropic ? "error" : "",
++                          {{"type", "error"},
++                           {"error", {{"type", "invalid_request_error"}, {"code", "context_length_exceeded"},
++                                      {"message", contextError(result, context_length)}}}});
++            } else if (!successful(result)) {
+                 sendEvent(
+                     sink, anthropic ? "error" : "",
+                     {{"type", "error"}, {"error", {{"type", "api_error"}, {"message", "Model generation failed"}}}});
+             } else if (anthropic) {
+-                sendEvent(sink, "content_block_stop", {{"type", "content_block_stop"}, {"index", 0}});
+-                sendEvent(
+-                    sink, "message_delta",
+-                    {{"type", "message_delta"},
+-                     {"delta", {{"stop_reason", finishReason(result, true)}, {"stop_sequence", nullptr}}},
+-                     {"usage", {{"input_tokens", result.prompt_tokens}, {"output_tokens", result.completion_tokens}}}});
++                if (block < 0 || block_thinking)
++                    openBlock(false);
++                sendEvent(sink, "content_block_stop", {{"type", "content_block_stop"}, {"index", block}});
++                sendEvent(sink, "message_delta",
++                          {{"type", "message_delta"},
++                           {"delta", {{"stop_reason", finishReason(result, true)}, {"stop_sequence", nullptr}}},
++                           {"usage", anthropicUsage(result)}});
+                 sendEvent(sink, "message_stop", {{"type", "message_stop"}});
+             } else {
+                 openaiChunk(json::object(), finishReason(result, false));
+@@ -682,10 +856,7 @@ bool MnncliServer::Start(Llm* llm, const std::string& model, const std::string&
+                                {"created", timestamp},
+                                {"model", model},
+                                {"choices", json::array()},
+-                               {"usage",
+-                                {{"prompt_tokens", result.prompt_tokens},
+-                                 {"completion_tokens", result.completion_tokens},
+-                                 {"total_tokens", result.prompt_tokens + result.completion_tokens}}},
++                               {"usage", openaiUsage(result)},
+                                {"mnn_timings", generationTimings(result)}});
+                 }
+                 const std::string done = "data: [DONE]\n\n";

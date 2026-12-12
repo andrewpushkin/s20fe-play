@@ -1,0 +1,25 @@
+LLM config: let prompt_cache_preserve_template be set from the config (s20fe-play).
+
+The prompt cache's default mode strips <think> blocks from the cached history text, which
+only matches chat templates that drop them from past answers (Qwen3). Qwen3.5 / Ornith
+templates keep an empty <think></think> in every past answer, so the cache never hit and
+every turn re-prefilled the whole chat. The preserve-template mode (so far LFM3 only)
+compares against the tokens actually evaluated and works for any template.
+
+diff --git a/transformers/llm/engine/src/llmconfig.hpp b/transformers/llm/engine/src/llmconfig.hpp
+index 4bdaea6..f03b17f 100644
+--- a/transformers/llm/engine/src/llmconfig.hpp
++++ b/transformers/llm/engine/src/llmconfig.hpp
+@@ -302,8 +302,10 @@ public:
+     bool prompt_cache() const { return config_.value("prompt_cache", false); }
+ 
+     bool prompt_cache_preserve_template() const {
+-        // LFM3 retains think delimiters in historical assistant messages.
+-        return config_.value("model_type", std::string()).compare(0, 4, "lfm3") == 0;
++        // LFM3 retains think delimiters in historical assistant messages; other templates that keep them
++        // (Qwen3.5) opt in from the config.
++        return config_.value("prompt_cache_preserve_template",
++                             config_.value("model_type", std::string()).compare(0, 4, "lfm3") == 0);
+     }
+ 
+     int token_compress() const {

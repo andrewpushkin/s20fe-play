@@ -5,7 +5,7 @@
 #                          (overlay/, the r8q-arch device services, Wi-Fi + GPU firmware,
 #                          the apt source of this repository and its signing key)
 #   build-debs.sh kernel   s20fe-kernel (arm64): kernel, dtbs and modules (after make kernel)
-#   build-debs.sh llm      s20fe-llm (arm64): MNN for the GPU and llm-chat
+#   build-debs.sh llm      s20fe-llm (arm64): MNN for the GPU, llm-chat and llm-serve
 #                          (after scripts/mnn-build.sh --runtime)
 #
 # Versions come from the time of the last commit that changed a package's inputs, so a
@@ -141,13 +141,16 @@ llm() {
   local M=$WORK/mnn/phone D=$T/s20fe-llm MNN f
   [ -x "$M/llm_demo" ] || die "missing work/mnn/phone/llm_demo (scripts/mnn-build.sh --runtime)"
   MNN=$(sed -n 's/^MNN_COMMIT=//p' "$SRC/scripts/mnn-build.sh")
-  mkdir -p "$D/DEBIAN" "$D/usr/lib/s20fe-llm" "$D/usr/bin"
-  for f in llm_demo llm_bench; do install -m755 "$M/$f" "$D/usr/lib/s20fe-llm/"; done
+  [ -x "$M/mnncli" ] || die "missing work/mnn/phone/mnncli (scripts/mnn-build.sh --runtime)"
+  mkdir -p "$D/DEBIAN" "$D/usr/lib/s20fe-llm" "$D/usr/bin" "$D/usr/lib/systemd/user"
+  for f in llm_demo llm_bench mnncli; do install -m755 "$M/$f" "$D/usr/lib/s20fe-llm/"; done
   for f in "$M"/lib*.so; do install -m644 "$f" "$D/usr/lib/s20fe-llm/"; done
   install -m755 "$SRC/scripts/llm-chat.sh" "$D/usr/bin/llm-chat"
+  install -m755 "$SRC/scripts/llm-serve.sh" "$D/usr/bin/llm-serve"
+  install -m644 "$P/llm/llm-serve.service" "$D/usr/lib/systemd/user/"
   install -m644 "$P/llm/control" "$D/DEBIAN/control"
   build_deb "$D" s20fe-llm \
-    "1.$(stamp scripts/mnn-build.sh scripts/mnn scripts/llm-chat.sh packaging/llm scripts/build-debs.sh)" \
+    "1.$(stamp scripts/mnn-build.sh scripts/mnn scripts/llm-chat.sh scripts/llm-serve.sh packaging/llm scripts/build-debs.sh)" \
     arm64 "MNN=${MNN:0:12}"
 }
 
