@@ -2,42 +2,44 @@
 # Serve an LLM from the phone's GPU over the standard OpenAI API (and the Anthropic Messages API),
 # so any chat app, SDK or tool that talks to OpenAI can use it: MNN's own server, mnncli serve.
 # On the phone (installed as llm-serve by the s20fe-llm package) it runs the server in the
-# foreground; the package's systemd user service llm-serve.service runs it in the background,
-# with the options in ~/.config/llm-serve.conf (LLM_SERVE_ARGS=...).
-# On the PC it sets up that service on the phone with the given options, (re)starts it, waits
-# until the model is loaded and prints the address (make serve ARGS="..."); "stop" stops it.
+# foreground. In the background the package's llm-serve.socket listens on port 8000 and loads
+# the model on the first request (llm-serve.service, options in ~/.config/llm-serve.conf:
+# LLM_SERVE_ARGS=...), then unloads it after LLM_SERVE_IDLE (15min) without requests.
+# On the PC it enables that on the phone with the given options, loads the model once and
+# prints the address (make serve ARGS="..."); "stop" unloads it and stops listening.
 #
 #   llm-serve                        Ornith-1.5-9B-MNN on the GPU at http://<phone>:8000/v1
 #   llm-serve -m Qwen3.5-9B-MNN      another model in ~/models on the phone
 #   llm-serve -t                     think before answering unless the client says otherwise
 #   llm-serve -v                     accept images too (loads the vision encoder: 250 MB more RAM)
 #   llm-serve -c                     run on the CPU instead of the GPU
-#   llm-serve -p 8000 -H 0.0.0.0     port and address to listen on (default: all addresses)
+#   llm-serve -p 8000 -H 0.0.0.0     port and address when run by hand (the service: llm-serve.socket)
 #   llm-serve -k KEY                 accept only requests with this API key
 #   llm-serve -x 8192                longest conversation in tokens (the KV cache shares the RAM)
 #   llm-serve -n 2048                longest answer when the client does not ask for a length
 #   llm-serve -l                     list the models on the phone
 set -euo pipefail
 MODEL=Ornith-1.5-9B-MNN BACKEND=opencl THINK=false VISION=false PORT=8000 HOST=0.0.0.0 KEY="" CTX=8192 MAX=2048 LIST=0
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 if [ "$(uname -m)" != aarch64 ]; then
   HERE="$(cd "$(dirname "$0")/.." && pwd)"
-  case "${1:-}" in -h) usage ;; stop) exec "$HERE/scripts/ssh.sh" "systemctl --user disable --now llm-serve" ;; esac
+  case "${1:-}" in
+    -h) usage ;;
+    stop) exec "$HERE/scripts/ssh.sh" "systemctl --user disable -q --now llm-serve.socket; systemctl --user stop llm-serve-proxy llm-serve" ;;
+  esac
   [ "${1:-}" = -l ] && exec "$HERE/scripts/ssh.sh" "ls ~/models"
   # the options go to the service as LLM_SERVE_ARGS (systemd splits it at spaces)
   args="$*"
   exec "$HERE/scripts/ssh.sh" "set -e
     mkdir -p ~/.config && printf 'LLM_SERVE_ARGS=%s\n' '$args' > ~/.config/llm-serve.conf
-    systemctl --user daemon-reload && systemctl --user enable -q llm-serve && systemctl --user restart llm-serve
-    port=\$(printf '%s\n' $args | sed -n '/^-p$/{n;p}'); port=\${port:-$PORT}
+    systemctl --user daemon-reload
+    # options changed: unload the running model, the next request loads it with them
+    systemctl --user stop llm-serve-proxy llm-serve 2>/dev/null
+    systemctl --user enable -q --now llm-serve.socket
+    port=\$(systemctl --user show -P Listen llm-serve.socket | sed 's/ .*//; s/.*://')
     echo 'loading the model (1-3 minutes)...'
-    for i in \$(seq 120); do
-      curl -sf -m 2 localhost:\$port/v1/models >/dev/null && break
-      systemctl --user -q is-active llm-serve || { journalctl --user -u llm-serve -n 20 --no-pager; exit 1; }
-      sleep 3
-    done
-    curl -sf -m 2 localhost:\$port/v1/models >/dev/null || { echo 'not up after 6 minutes' >&2; exit 1; }
+    curl -sf -m 660 localhost:\$port/v1/models >/dev/null || { journalctl --user -u llm-serve -n 20 --no-pager; exit 1; }
     model=\$(curl -s localhost:\$port/v1/models | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"data\"][0][\"id\"])')
     echo \"serving \$model at http://\$(hostname -I | cut -d' ' -f1):\$port/v1 (OpenAI API; Anthropic API at /v1/messages)\""
 fi

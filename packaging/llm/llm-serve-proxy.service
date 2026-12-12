@@ -1,0 +1,10 @@
+[Unit]
+Description=Forward the LLM server port to the loaded model (llm-serve)
+Requires=llm-serve.service
+After=llm-serve.service
+
+[Service]
+# LLM_SERVE_IDLE: unload the model after this long without a connection (systemd time)
+Environment=LLM_SERVE_IDLE=15min
+EnvironmentFile=-%h/.config/llm-serve.conf
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=${LLM_SERVE_IDLE} 127.0.0.1:8001

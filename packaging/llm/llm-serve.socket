@@ -1,0 +1,14 @@
+[Unit]
+Description=LLM server on demand: port 8000 loads the model on the first request (llm-serve)
+Documentation=man:systemd-socket-proxyd(8)
+
+# The model (5.5 GB for Ornith-9B) is not loaded at boot. The first connection starts
+# llm-serve-proxy.service, which starts llm-serve.service (the model) and forwards to it
+# once it is loaded; after LLM_SERVE_IDLE without connections both stop and free the RAM.
+# Another port: systemctl --user edit llm-serve.socket ([Socket] ListenStream= then ListenStream=PORT).
+[Socket]
+ListenStream=8000
+Service=llm-serve-proxy.service
+
+[Install]
+WantedBy=sockets.target

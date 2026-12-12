@@ -147,8 +147,11 @@ llm() {
   for f in "$M"/lib*.so; do install -m644 "$f" "$D/usr/lib/s20fe-llm/"; done
   install -m755 "$SRC/scripts/llm-chat.sh" "$D/usr/bin/llm-chat"
   install -m755 "$SRC/scripts/llm-serve.sh" "$D/usr/bin/llm-serve"
-  install -m644 "$P/llm/llm-serve.service" "$D/usr/lib/systemd/user/"
+  for f in llm-serve.socket llm-serve-proxy.service llm-serve.service; do
+    install -m644 "$P/llm/$f" "$D/usr/lib/systemd/user/"
+  done
   install -m644 "$P/llm/control" "$D/DEBIAN/control"
+  install -m755 "$P/llm/postinst" "$D/DEBIAN/postinst"
   build_deb "$D" s20fe-llm \
     "1.$(stamp scripts/mnn-build.sh scripts/mnn scripts/llm-chat.sh scripts/llm-serve.sh packaging/llm scripts/build-debs.sh)" \
     arm64 "MNN=${MNN:0:12}"

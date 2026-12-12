@@ -1,15 +1,16 @@
 [Unit]
 Description=LLM on the GPU behind an OpenAI-compatible API (llm-serve)
+# Started on demand by llm-serve.socket (through llm-serve-proxy.service), and stopped
+# with it when idle, so the model only takes RAM while it is used.
+StopWhenUnneeded=yes
 
 [Service]
 # options for llm-serve (llm-serve -h), e.g. LLM_SERVE_ARGS=-m Qwen3.5-9B-MNN -k secret
 EnvironmentFile=-%h/.config/llm-serve.conf
 # the GPU driver is loaded late in boot (s20fe-gpu.service)
 ExecStartPre=/bin/sh -c 'for i in $(seq 300); do [ -e /dev/dri/renderD128 ] && exit 0; sleep 1; done; exit 1'
-ExecStart=/usr/bin/llm-serve $LLM_SERVE_ARGS
-Restart=on-failure
-RestartSec=60
-TimeoutStartSec=infinity
-
-[Install]
-WantedBy=default.target
+# the public port is llm-serve.socket's; the model listens only locally
+ExecStart=/usr/bin/llm-serve $LLM_SERVE_ARGS -H 127.0.0.1 -p 8001
+# ready (and the proxy starts forwarding) once the model is loaded
+ExecStartPost=/bin/sh -c 'for i in $(seq 600); do curl -sf -m 2 -o /dev/null http://127.0.0.1:8001/v1/models && exit 0; sleep 1; done; exit 1'
+TimeoutStartSec=11min

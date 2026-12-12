@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+# llm-serve used to be enabled with `systemctl --user enable llm-serve`, which loaded the
+# model (5.5 GB) at every boot. It is started on demand by llm-serve.socket now: turn each
+# such user's enabled service into an enabled socket and swap them in a running session.
+if [ "$1" = configure ]; then
+  for w in /root/.config/systemd/user/default.target.wants/llm-serve.service \
+           /home/*/.config/systemd/user/default.target.wants/llm-serve.service; do
+    [ -L "$w" ] || continue
+    d=${w%/default.target.wants/llm-serve.service}
+    u=$(stat -c %U "$d")
+    rm -f "$w"
+    mkdir -p "$d/sockets.target.wants"
+    ln -sf /usr/lib/systemd/user/llm-serve.socket "$d/sockets.target.wants/llm-serve.socket"
+    chown -h "$u:$(id -gn "$u")" "$d/sockets.target.wants" "$d/sockets.target.wants/llm-serve.socket"
+    uid=$(id -u "$u")
+    if [ -S "/run/user/$uid/systemd/private" ]; then
+      runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$uid" sh -c \
+        'systemctl --user daemon-reload; systemctl --user stop llm-serve.service; systemctl --user start llm-serve.socket' || true
+    fi
+    echo "llm-serve for $u: the model now loads on the first request to port 8000, not at boot"
+  done
+fi
+exit 0

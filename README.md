@@ -419,15 +419,28 @@ Open WebUI, LibreChat, Jan, Chatbox, AnythingLLM, Continue, the `openai` Python 
 packages, LangChain and so on. The **Anthropic Messages API** works too (`/v1/messages`).
 
 ```sh
-make serve                       # on the PC: start it on the phone, print the address
+make serve                       # on the PC: turn it on for the phone, load the model, print the address
 make serve ARGS="-t -k secret"   # think by default, require an API key
-make serve ARGS=stop             # stop it and free the RAM
+make serve ARGS=stop             # unload the model and stop listening
 ```
 
-It runs as the systemd user service `llm-serve.service` (from `s20fe-llm`), so it starts
-again after a reboot; on the phone, `systemctl --user stop|start|status llm-serve` and
-`journalctl --user -u llm-serve` manage it, and `~/.config/llm-serve.conf` holds its
-options (`LLM_SERVE_ARGS=...`, see `llm-serve -h`). In an app, set:
+**The model loads on request, not at boot.** `make serve` enables the systemd user socket
+`llm-serve.socket` (from `s20fe-llm`): port 8000 listens from boot without anything in
+RAM. The first request loads the model (about 40 s for Ornith-9B, which then takes 5.5 GB)
+and waits for it; later requests answer at once. After 15 minutes without a request the
+model is unloaded and the RAM is free again, until the next request. On the phone:
+
+- `~/.config/llm-serve.conf` holds the options: `LLM_SERVE_ARGS=...` (see `llm-serve -h`)
+  and `LLM_SERVE_IDLE=15min` (how long it stays loaded without requests).
+- `systemctl --user enable|disable --now llm-serve.socket` turns it on or off;
+  `systemctl --user stop llm-serve` unloads the model now.
+- `journalctl --user -u llm-serve` shows the server's log.
+- Another port: `systemctl --user edit llm-serve.socket` (`[Socket]`, `ListenStream=`,
+  `ListenStream=PORT`).
+
+A 9B model leaves little RAM for anything else, and this phone can freeze when memory
+runs out during heavy disk use (see [Crashes when memory runs out](#crashes-when-memory-runs-out)), so it is not kept
+loaded when no one uses it. In an app, set:
 
 | Setting | Value |
 |---|---|
