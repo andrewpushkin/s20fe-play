@@ -8,6 +8,7 @@
 # /.s20fe-update/root next to the running system and the kernel + dtb go on the ESP
 # (the previous ones stay as *.bak). The initramfs swaps the trees on the next boot.
 #
+# Always kept: what /etc/s20fe/preserve and /etc/s20fe/preserve.local list.
 # --keep-config: the new rootfs is a generic build (GitHub CI), so also keep this
 # phone's own settings (Wi-Fi, host name, time zone, swap, charge limit, ssh options).
 set -eu
@@ -41,6 +42,34 @@ etc/s20fe/device.conf
 etc/s20fe/screen.conf
 EOF
 fi
+
+# /etc/s20fe/preserve comes with the s20fe-addons package, so the new system brings its
+# own. This phone's own paths are in /etc/s20fe/preserve.local, plus any lines added by
+# hand to the packaged list: the initramfs keeps them (it reads preserve-extra), and the
+# new system gets them all in its preserve.local, so the next update keeps them too.
+L=/.s20fe-update/root/etc/s20fe
+T=/.s20fe-update
+paths() { for f; do [ -f "$f" ] && sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d' "$f"; done; return 0; }
+paths "$L/preserve" > "$T/list-new"
+paths /etc/s20fe/preserve.local > "$T/list-local"
+paths /etc/s20fe/preserve | grep -v -x -F -f "$T/list-new" | grep -v -x -F -f "$T/list-local" > "$T/by-hand" || true
+if [ -f /etc/s20fe/preserve.local ] || [ -s "$T/by-hand" ]; then
+  mkdir -p "$L"
+  {
+    if [ -f /etc/s20fe/preserve.local ]; then
+      cat /etc/s20fe/preserve.local
+    else
+      echo "# This phone's own paths, kept across updates (format: see /etc/s20fe/preserve)."
+    fi
+    if [ -s "$T/by-hand" ]; then
+      echo "# moved here from /etc/s20fe/preserve by the update of $(date +%F)"
+      cat "$T/by-hand"
+    fi
+  } > "$L/preserve.local"
+  [ -s "$T/by-hand" ] && echo "[stage] moved to /etc/s20fe/preserve.local: $(tr '\n' ' ' < "$T/by-hand")"
+  paths "$L/preserve.local" >> "$T/preserve-extra"
+fi
+rm -f "$T/list-new" "$T/list-local" "$T/by-hand"
 
 echo "[stage] installing the kernel and dtb on the ESP"
 ls /boot/efi/EFI/BOOT/BOOTAA64.EFI >/dev/null    # triggers the ESP automount

@@ -178,8 +178,11 @@ make update                 # over Wi-Fi or USB; the phone reboots by itself
    - If the power fails mid-swap, it resumes on the next boot.
    - If a step fails, it puts the old system back.
 3. These are kept: `/home`, `/root`, `/srv`, the SSH host keys, the machine ID (so the
-   router gives the same IP), logs, the swap file, and every password. Add more paths in
-   `/etc/s20fe/preserve` on the phone.
+   router gives the same IP), logs, the swap file, every password, and which users'
+   services run without a login (`loginctl enable-linger`). Add your own paths, one per
+   line, to `/etc/s20fe/preserve.local` on the phone: updates keep that file too.
+   (`/etc/s20fe/preserve` is the package's default list, and each update brings a new one;
+   lines added there by hand are moved to `preserve.local` at the next update.)
 4. Packages you installed with `apt` are **not** kept. Add them to the build instead.
    (Updating the phone's own packages with apt keeps everything, see above.)
 5. The previous system stays in `/.s20fe-old` until the next update.

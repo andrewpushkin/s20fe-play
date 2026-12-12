@@ -8,8 +8,8 @@
 #  3. reboots; the initramfs swaps the trees before systemd starts
 #     (initramfs/s20fe-update.sh) and keeps the old system in /.s20fe-old
 #
-# Kept across the update: what /etc/s20fe/preserve on the phone lists (home dirs,
-# ssh host keys, machine-id, ...) and all passwords. NO_REBOOT=1 only stages it.
+# Kept across the update: what /etc/s20fe/preserve and /etc/s20fe/preserve.local on
+# the phone list (home dirs, ssh host keys, machine-id, your own paths) and all passwords. NO_REBOOT=1 only stages it.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 set -a; . "$HERE/config.env"; set +a

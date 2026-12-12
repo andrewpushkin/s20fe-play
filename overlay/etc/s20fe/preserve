@@ -1,7 +1,11 @@
 # Paths (relative to /, shell globs allowed) carried over from the running system
-# when `make update` installs a new rootfs. Everything else comes from the new build:
-# packages you installed with apt are NOT kept unless you list their data here or
-# add them to the build. Password hashes in /etc/shadow are always kept.
+# when `make update` or `cloudupdate` installs a new rootfs. Everything else comes
+# from the new build: packages you installed with apt are NOT kept, only the data
+# paths listed. Password hashes in /etc/shadow are always kept.
+#
+# This list comes with the s20fe-addons package and each update brings its own.
+# Put your own paths in /etc/s20fe/preserve.local (same format): updates keep that
+# file and the paths in it. Lines added here by hand are moved there at the next update.
 home
 root
 srv
@@ -9,4 +13,5 @@ etc/machine-id
 etc/ssh/ssh_host_*
 var/log/journal
 var/lib/systemd/timesync
+var/lib/systemd/linger
 swapfile
