@@ -181,7 +181,7 @@ jobs:
           docker pull -q "$IMAGE" && docker tag "$IMAGE" s20fe-builder
           cp config.env.example config.env
           sed -i "s|^CLOUDUPDATE_REPO=.*|CLOUDUPDATE_REPO=${GITHUB_REPOSITORY}|" config.env
-          chmod 755 work/mnn/phone/llm_demo work/mnn/phone/llm_bench   # artifacts lose the x bit
+          chmod 755 work/mnn/phone/llm_demo work/mnn/phone/llm_bench work/mnn/phone/mnncli   # artifacts lose the x bit
           # use the downloaded kernel, base rootfs and MNN as they are
           make -o work/out/rootfs-base.tar.zst -o work/out/Image -o work/mnn/phone/llm_demo work/out/rootfs.tar.zst
           ls -l work/out/debs
