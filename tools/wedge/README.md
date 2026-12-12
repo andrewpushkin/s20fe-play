@@ -16,13 +16,17 @@ docker run --rm -u $(id -u):$(id -g) -v $PWD:/src -w /src -e HOME=/src/work/.hom
 
 | Module | What it does |
 |---|---|
-| `wedgesamp.ko` | Samples every core's program counter about 1000 times a second from a CPU-cycles perf counter. With `irqchip.gicv3_pseudo_nmi=1` the counter interrupt is an NMI, so it also samples code that runs with interrupts off. Two watcher threads, on cpu0 and cpu6, print a core's last 40 samples with a short backtrace as soon as it stops sampling while its idle time stops growing. That happens about 2 s after the core stops, long before the RCU panic. `echo 1 > /sys/module/wedgesamp/parameters/dump_now` prints every core's samples, to try it out. |
+| `wedgesamp.ko` | Samples every core's program counter about 1000 times a second from a CPU-cycles perf counter. With `irqchip.gicv3_pseudo_nmi=1` the counter interrupt is an NMI, so it also samples code that runs with interrupts off. Two watcher threads, on cpu0 and cpu6, print a core's last 40 samples with a short backtrace as soon as it stops sampling while its idle time stops growing. That happens about 2 s after the core stops, long before the RCU panic. `echo 1 > /sys/module/wedgesamp/parameters/dump_now` prints every core's samples, to try it out. With `panic_on_silent=1` it panics right after that print, so the trail is the newest text in the crash record (pstore/ramoops, `/var/lib/systemd/pstore/` after the reboot) and needs no network log. |
 | `ramsweep.ko` | Reads one word from every page of RAM that the kernel maps (`start=`, `end=` physical addresses), with fault-safe reads, logging every MB. A page that the secure world protects stops the reading core; the last logged address shows where. Always fails to load (`EAGAIN`) after the sweep, so it needs no rmmod. |
 | `dmasweep.ko` | For each 2 MB block of RAM, in address order: takes the block from the page allocator (`alloc_contig_range`), has the UFS controller read 2 MB of `dev=` (default `/dev/sda`) into it, and gives it back. Finds memory that devices may not write. Only reads the disk. |
 | `cmahold.ko` | Holds CMA ranges (`r0=base,size` ... `r3=`) so ordinary allocations cannot use them; ranges that are partly in use are held in 256 KB chunks. |
 
 Results on the S20 FE: `ramsweep` and `dmasweep` found nothing, and holding all free CMA
 changed nothing.
+
+The cores' external debug registers (`0x07n10000`, whose PC sample register would show
+where a hung core is stuck) cannot be read: the first read of cpu0's block resets the phone
+at once, with no panic. The firmware blocks external debug on this phone.
 
 ## Programs
 
@@ -42,5 +46,9 @@ Build the programs on the phone: `gcc -O2 -o memchurn memchurn.c`, `gcc -O2 -o k
 3. On the phone: `./memchurn 100000 120 64`.
 4. After the crash, `run.log` holds `wedgesamp: cpuN SILENT` and the samples of that core,
    followed by the RCU stall report.
+
+Without the network log: `insmod wedgesamp.ko panic_on_silent=1`, run the load, and after
+the reboot read `/var/lib/systemd/pstore/dmesg-ramoops-*` (the record has ECC, so it
+survives the reset).
 
 Keep the number of swap tests low: one run writes tens of GB of swap to the phone's flash.

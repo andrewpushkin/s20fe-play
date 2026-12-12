@@ -7,7 +7,11 @@
  * every 200 ms; when a core has taken no sample for stale_ms and its idle time has not
  * grown either (so it is neither running nor idle), the watcher prints that core's ring.
  * That happens long before the RCU stall panic, while the network log stream still works.
- *   insmod wedgesamp.ko [period=2000000] [stale_ms=2000] [nshow=24]
+ * With panic_on_silent=1 the watcher panics right after that print, so the trail is the
+ * newest text in the pstore/ramoops dmesg record and survives the reset (the RCU stall
+ * report would otherwise come 20 s later and push it out of the 32 KB record).
+ *   insmod wedgesamp.ko [period=2000000] [stale_ms=2000] [nshow=40] [nbystand=6]
+ *                       [panic_on_silent=1]
  *   echo 1 > /sys/module/wedgesamp/parameters/dump_now   prints every core's ring (test)
  */
 #include <linux/module.h>
@@ -42,10 +46,13 @@ struct ring {
 };
 
 static unsigned long period = 1000000;
-static unsigned int stale_ms = 2000, nshow = 40;
+static unsigned int stale_ms = 2000, nshow = 40, nbystand = 6;
+static bool panic_on_silent;
 module_param(period, ulong, 0400);
 module_param(stale_ms, uint, 0600);
 module_param(nshow, uint, 0600);
+module_param(nbystand, uint, 0600);
+module_param(panic_on_silent, bool, 0600);
 
 static struct ring *ringv;	/* one per possible cpu, vzalloc: too big for module per-cpu space */
 #define RING_OF(cpu) (&ringv[cpu])
@@ -88,10 +95,10 @@ static void sample(struct perf_event *ev, struct perf_sample_data *data, struct 
 	r->n++;
 }
 
-static void dump_cpu(int cpu, const char *why)
+static void dump_cpu(int cpu, const char *why, unsigned int count)
 {
 	struct ring *r = RING_OF(cpu);
-	unsigned long n = READ_ONCE(r->n), i, from = n > nshow ? n - nshow : 0;
+	unsigned long n = READ_ONCE(r->n), i, from = n > count ? n - count : 0;
 	u64 now = ktime_get_mono_fast_ns();
 
 	pr_emerg("wedgesamp: cpu%d %s: %lu samples, last %llu ms ago\n", cpu, why, n,
@@ -112,7 +119,7 @@ static int dump_now_set(const char *val, const struct kernel_param *kp)
 	int cpu;
 
 	for_each_online_cpu(cpu)
-		dump_cpu(cpu, "requested");
+		dump_cpu(cpu, "requested", nshow);
 	return 0;
 }
 
@@ -147,10 +154,13 @@ static int watch(void *unused)
 			    !atomic_cmpxchg(&dumped[cpu], 0, 1)) {
 				int o;
 
-				dump_cpu(cpu, "SILENT (no samples, idle time frozen)");
 				for_each_online_cpu(o)
 					if (o != cpu)
-						dump_cpu(o, "bystander");
+						dump_cpu(o, "bystander", nbystand);
+				/* the silent core last: newest in the log, so the first kept */
+				dump_cpu(cpu, "SILENT (no samples, idle time frozen)", nshow);
+				if (panic_on_silent)
+					panic("wedgesamp: cpu%d silent for %u ms", cpu, stale_ms);
 			}
 		}
 		msleep(200);
