@@ -1,0 +1,52 @@
+#!/bin/sh
+# Run by s20fe-reinstall.service on the first boot after an update (`make update`,
+# `cloudupdate`): install again the packages the previous system had installed with apt
+# and the new build lacks, and put users back in the groups they were in (docker, ...).
+# s20fe-stage-update wrote the lists to /var/lib/s20fe/reinstall. When everything that
+# apt can still find is installed, the lists move to /var/lib/s20fe/reinstall.done.
+set -eu
+D=/var/lib/s20fe/reinstall
+[ -f "$D/packages" ] || exit 0
+export DEBIAN_FRONTEND=noninteractive
+
+if ! apt-get update -q >/dev/null; then
+  echo "apt-get update failed (no network yet?): trying again later" >&2
+  exit 1
+fi
+
+missing() {     # packages from the list that are not installed but apt can install
+  for p in $(sed 's/#.*//' "$D/packages"); do
+    case "$(dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null || true)" in ii*) continue ;; esac
+    if [ -n "$(apt-cache policy "$p" 2>/dev/null | sed -n 's/^ *Candidate: *//p' | grep -v '^(none)$')" ]; then
+      echo "$p"
+    elif [ "${1:-}" = report ]; then
+      echo "not in any apt source, skipped: $p" >&2
+    fi
+  done
+}
+
+WANT=$(missing report | tr '\n' ' ')
+RC=0
+if [ -n "$WANT" ]; then
+  echo "installing: $WANT"
+  # a kept config file (listed in /etc/s20fe/preserve*) wins over the package's copy
+  apt-get install -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold $WANT || RC=$?
+fi
+
+if [ -f "$D/groups" ]; then
+  while read -r g u; do
+    getent group "$g" >/dev/null && id -u "$u" >/dev/null 2>&1 || continue
+    if ! id -nG "$u" | tr ' ' '\n' | grep -qx "$g"; then
+      usermod -aG "$g" "$u" && echo "added $u to group $g"
+    fi
+  done < "$D/groups"
+fi
+
+LEFT=$(missing | tr '\n' ' ')
+if [ "$RC" != 0 ] || [ -n "$LEFT" ]; then
+  echo "not installed yet: $LEFT (apt-get exit $RC): trying again later" >&2
+  exit 1
+fi
+rm -rf "$D.done"
+mv "$D" "$D.done"
+echo "done: the packages of the previous system are installed"

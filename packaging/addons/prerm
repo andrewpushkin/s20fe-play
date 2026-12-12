@@ -2,7 +2,7 @@
 set -e
 if [ "$1" = remove ]; then
   systemctl disable r8q-battery.service r8q-touch.service r8q-wifi.service r8q-usb-gadget.service \
-    s20fe-ip-notify.service s20fe-screen.service s20fe-console.service s20fe-gpu.service \
+    s20fe-ip-notify.service s20fe-screen.service s20fe-console.service s20fe-gpu.service s20fe-reinstall.service \
     swapfile.swap >/dev/null 2>&1 || true
 fi
 exit 0

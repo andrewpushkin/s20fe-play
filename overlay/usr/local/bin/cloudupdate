@@ -13,7 +13,7 @@
 #
 # Kept across the update: /home, ssh host keys, machine-id, passwords, users, and this
 # phone's settings (Wi-Fi, host name, time zone, swap, charge limit). Add your own
-# paths to /etc/s20fe/preserve.local. Packages installed with apt are not kept.
+# paths to /etc/s20fe/preserve.local. Packages added with apt are reinstalled at boot.
 set -eu
 CHECK=0 FORCE=0 DOWNGRADE=0 REBOOT=1
 for a in "$@"; do

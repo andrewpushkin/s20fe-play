@@ -183,7 +183,10 @@ make update                 # over Wi-Fi or USB; the phone reboots by itself
    line, to `/etc/s20fe/preserve.local` on the phone: updates keep that file too.
    (`/etc/s20fe/preserve` is the package's default list, and each update brings a new one;
    lines added there by hand are moved to `preserve.local` at the next update.)
-4. Packages you installed with `apt` are **not** kept. Add them to the build instead.
+4. Packages you installed with `apt` that the new build lacks are installed again on the
+   first boot with a network (`s20fe-reinstall.service`; see `journalctl -u s20fe-reinstall`),
+   with their extra apt sources, and users are put back in their groups (`docker`, ...).
+   Their data is kept only if `/etc/s20fe/preserve.local` lists it (`var/lib/docker`, ...).
    (Updating the phone's own packages with apt keeps everything, see above.)
 5. The previous system stays in `/.s20fe-old` until the next update.
 

@@ -1,0 +1,19 @@
+[Unit]
+Description=Reinstall the apt packages of the system before the last update
+Documentation=file:/usr/local/sbin/s20fe-reinstall
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/var/lib/s20fe/reinstall/packages
+# retries every 2 minutes for up to an hour, then again on the next boot
+StartLimitIntervalSec=1h
+StartLimitBurst=30
+
+[Service]
+# exec, not oneshot: the boot does not wait for the downloads
+Type=exec
+ExecStart=/usr/local/sbin/s20fe-reinstall
+Restart=on-failure
+RestartSec=120
+
+[Install]
+WantedBy=multi-user.target

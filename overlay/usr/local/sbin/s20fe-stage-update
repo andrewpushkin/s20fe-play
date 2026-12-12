@@ -71,6 +71,33 @@ if [ -f /etc/s20fe/preserve.local ] || [ -s "$T/by-hand" ]; then
 fi
 rm -f "$T/list-new" "$T/list-local" "$T/by-hand"
 
+# Packages installed with apt that the new build lacks: s20fe-reinstall.service installs
+# them again on the first boot with a network, puts users back in their groups (a group
+# such as docker comes with its package), and finds them in this system's extra apt
+# sources, copied over with their keys.
+R=/.s20fe-update/root
+for s in /etc/apt/sources.list.d/*; do
+  if [ -f "$s" ] && [ ! -e "$R$s" ]; then
+    cp -a "$s" "$R$s"
+    for k in $(grep -o -i -E 'signed-by[=:][[:space:]]*/[^] ]+' "$s" | sed 's/^[^/]*//'); do
+      if [ -f "$k" ] && [ ! -e "$R$k" ]; then mkdir -p "$R${k%/*}"; cp -a "$k" "$R$k"; fi
+    done
+  fi
+done
+if [ -f "$R/var/lib/dpkg/status" ] && command -v apt-mark >/dev/null; then
+  awk '/^Package:/ { p = $2 } /^Status: install ok installed/ { print p }' "$R/var/lib/dpkg/status" | LC_ALL=C sort -u > "$T/pkgs-new"
+  apt-mark showmanual | sed 's/:.*//' | LC_ALL=C sort -u | LC_ALL=C comm -23 - "$T/pkgs-new" > "$T/pkgs-add"
+  if [ -s "$T/pkgs-add" ]; then
+    mkdir -p "$R/var/lib/s20fe/reinstall"
+    cp "$T/pkgs-add" "$R/var/lib/s20fe/reinstall/packages"
+    awk -F: 'NR == FNR { if ($3 >= 1000 && $3 < 60000) user[$1] = 1; next }
+      { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] in user) print $1, m[i] }' \
+      /etc/passwd /etc/group > "$R/var/lib/s20fe/reinstall/groups"
+    echo "[stage] reinstalled on the first boot: $(tr '\n' ' ' < "$T/pkgs-add")"
+  fi
+  rm -f "$T/pkgs-new" "$T/pkgs-add"
+fi
+
 echo "[stage] installing the kernel and dtb on the ESP"
 ls /boot/efi/EFI/BOOT/BOOTAA64.EFI >/dev/null    # triggers the ESP automount
 cp /boot/efi/EFI/BOOT/BOOTAA64.EFI /boot/efi/EFI/BOOT/BOOTAA64.EFI.bak
