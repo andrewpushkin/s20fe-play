@@ -1,0 +1,42 @@
+#!/bin/sh
+# s20fe-zram start|stop: swap in compressed RAM (zram), set by /etc/s20fe/swap.conf:
+#   ZRAM_SIZE  a share of RAM (50%, the default) or a size (4G); 0 = no zram swap
+#   ZRAM_ALGO  zstd (default), lz4 or lzo-rle
+# Swap on the disk makes the SM8250 memory crash much more likely (README: "Crashes when
+# memory runs out"); zram keeps swapping off the disk. Priority 100, so a swap file, if
+# there is one (SWAP_SIZE), is used only once zram is full.
+set -eu
+Z=/sys/block/zram0
+off() {
+  [ -e $Z ] || return 0
+  swapoff /dev/zram0 2>/dev/null || true
+  echo 1 > $Z/reset
+}
+if [ "${1:-start}" = stop ]; then
+  off
+  exit 0
+fi
+SIZE=${ZRAM_SIZE:-50%}
+if [ "$SIZE" = 0 ]; then
+  echo "no zram swap (ZRAM_SIZE=0)"
+  exit 0
+fi
+case $SIZE in
+  *%) bytes=$(awk -v p="${SIZE%\%}" '/^MemTotal:/ { printf "%d", $2 * 1024 * p / 100 }' /proc/meminfo) ;;
+  *) bytes=$(numfmt --from=iec "$SIZE") ;;
+esac
+modprobe zram num_devices=1
+[ "$(cat $Z/disksize)" = 0 ] || off
+algo=${ZRAM_ALGO:-zstd}
+if tr -d '[]' < $Z/comp_algorithm | tr ' ' '\n' | grep -qx "$algo"; then
+  echo "$algo" > $Z/comp_algorithm
+else
+  echo "zram has no $algo, using $(sed 's/.*\[\(.*\)\].*/\1/' $Z/comp_algorithm)"
+fi
+echo "$bytes" > $Z/disksize
+mkswap -q /dev/zram0
+swapon -p 100 /dev/zram0
+# a page comes back from zram without a seek: no swap readahead; and swap anonymous
+# memory to zram rather than drop file pages, which would have to be read from disk again
+sysctl -q vm.page-cluster=0 vm.swappiness=100
+echo "zram swap: $(numfmt --to=iec "$bytes"), $(sed 's/.*\[\(.*\)\].*/\1/' $Z/comp_algorithm)"

@@ -156,11 +156,10 @@ CONSOLE_FONT=${CONSOLE_FONT:-Uni2-TerminusBold24x12}
 CONSOLE_FONT_DOUBLE=${CONSOLE_FONT_DOUBLE:-yes}
 SCR
 
-# swap file (created on first boot by s20fe-mkswap.service)
-if [ "${SWAP_SIZE:-2G}" != 0 ]; then
-  echo "SWAP_SIZE=${SWAP_SIZE:-2G}" > "$R/etc/s20fe/swap.conf"
-  in_root systemctl enable swapfile.swap >/dev/null 2>&1
-fi
+# swap: zram (s20fe-zram.service) and the swap file /swapfile (s20fe-mkswap.service);
+# both read /etc/s20fe/swap.conf at boot, so editing it and rebooting changes them
+printf 'SWAP_SIZE=%s\nZRAM_SIZE=%s\n' "${SWAP_SIZE:-0}" "${ZRAM_SIZE:-50%}" > "$R/etc/s20fe/swap.conf"
+in_root systemctl enable swapfile.swap s20fe-zram.service >/dev/null 2>&1
 
 # battery charge limit: initial values for the max77705_charger thresholds
 # (changeable at runtime in /sys/class/power_supply/max77705-charger/)

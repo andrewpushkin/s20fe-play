@@ -1,9 +1,18 @@
 #!/bin/sh
 # Create /swapfile with SWAP_SIZE (from /etc/s20fe/swap.conf) before swap is enabled.
-# Recreated only when missing or when the size setting changed.
+# Recreated only when missing or when the size setting changed; SWAP_SIZE=0 (the
+# default) removes it.
 set -eu
 F=/swapfile
-want=$(numfmt --from=iec "${SWAP_SIZE:-2G}")
+if [ "${SWAP_SIZE:-0}" = 0 ]; then
+  if [ -e "$F" ]; then
+    swapoff "$F" 2>/dev/null || true
+    rm -f "$F"
+    echo "removed $F (SWAP_SIZE=0)"
+  fi
+  exit 0
+fi
+want=$(numfmt --from=iec "$SWAP_SIZE")
 if [ -f "$F" ] && [ "$(stat -c %s "$F")" = "$want" ] && [ "$(stat -c %a "$F")" = 600 ]; then
   exit 0
 fi

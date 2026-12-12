@@ -1,0 +1,17 @@
+[Unit]
+Description=Swap in compressed RAM (zram; ZRAM_SIZE in /etc/s20fe/swap.conf)
+DefaultDependencies=no
+RequiresMountsFor=/
+After=systemd-remount-fs.service systemd-modules-load.service
+Before=swap.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/s20fe/swap.conf
+ExecStart=/usr/local/sbin/s20fe-zram start
+ExecStop=/usr/local/sbin/s20fe-zram stop
+
+[Install]
+WantedBy=swap.target

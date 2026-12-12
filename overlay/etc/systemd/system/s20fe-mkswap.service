@@ -11,5 +11,5 @@ ConditionPathIsReadWrite=/
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-EnvironmentFile=/etc/s20fe/swap.conf
+EnvironmentFile=-/etc/s20fe/swap.conf
 ExecStart=/usr/local/sbin/s20fe-mkswap

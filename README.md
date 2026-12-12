@@ -20,7 +20,7 @@ besides Docker. Flashing works from Linux, or from Windows through WSL2.
 | OS | Ubuntu 26.04 LTS (arm64), minimal server install |
 | Kernel | Linux 7.3.5 mainline + [r8q-arch](https://github.com/sitsirK/r8q-arch) patches |
 | Storage | the whole `userdata` partition as `/` (about 106 GB on a 128 GB phone), grown on first boot |
-| Memory | the phone's RAM (6 or 8 GB by model) plus a 2 GB swap file (`/swapfile`, size set by `SWAP_SIZE`) |
+| Memory | the phone's RAM (6 or 8 GB by model), with swap in compressed RAM (zram, half the RAM, `ZRAM_SIZE`); no swap on the disk by default (`SWAP_SIZE`, [why](#crashes-when-memory-runs-out)) |
 | Network | Wi-Fi (QCA6390, joins your network at boot), USB Ethernet gadget (`172.16.42.1`) |
 | Power | battery held at 75–80 % while plugged in (adjustable), charge current capped at 1 A, suspend disabled |
 | Screen | text console that shows the IP address whenever the network changes; landscape with a large font; turns off after 1 min (AMOLED burn-in), on again by touch or any button |
@@ -560,10 +560,20 @@ Not the cause, each ruled out by its own test: a bad RAM page (every page read b
 CPU, and every movable 2 MB block written by the disk controller), UFS clock scaling and
 clock gating, the CMA pools, Wi-Fi (driver unloaded), the GPU and system cache drivers
 (not loaded), the CPU frequency governor, deep CPU idle, pseudo-NMI, and strict versus
-lazy IOMMU invalidation. An NMI sampler caught the last moments of three frozen cores.
-Each was in ordinary memory-management code, a few milliseconds after sending a disk
-request through the IOMMU. The fault looks like it is in the SoC or its firmware;
-nothing in the kernel stands out.
+lazy IOMMU invalidation. Kernel settings do not remove it either: transparent huge
+pages, compaction, swap readahead, watermark boost, UFS power saving and transfer size,
+only the little cores or only two cores online, a non-coherent IOMMU table walk, no
+hardware page-table flag updates, no LSE atomics, and a UFS doorbell write that waits
+for completion all still crash.
+
+An NMI sampler (`tools/wedge/wedgesamp.ko`) caught the last moments of five frozen
+cores; the crash record (ECC-protected, see `patches/0004-ramoops-ecc.patch`) now keeps
+the whole trail. The core stops between two ordinary instructions, in kernel
+memory-management code or in a user program, within a millisecond of its last sample,
+and never answers an NMI again. Linux runs at EL1 under Qualcomm's hypervisor, and the
+external debug registers that could show where the core is are locked by the firmware
+(reading them resets the phone). The fault is below the kernel, in the SoC or its
+firmware; the build can only avoid the conditions that set it off.
 
 **What the build does about it:**
 
@@ -574,16 +584,19 @@ nothing in the kernel stands out.
 - `llm-chat.sh` keeps the model's files out of the page cache while the model loads
   (`posix_fadvise(DONTNEED)` every 0.25 s for 5 minutes). The data is already copied
   into MNN's buffers, so nothing is read twice.
+- Swap goes to compressed RAM (zram, half the RAM, `s20fe-zram.service`), not to the
+  disk: swap on the disk turns a full RAM into a crash within minutes (table above). A
+  full RAM then ends with the OOM killer instead. Phones built with a swap file keep it
+  until `SWAP_SIZE=0` in `/etc/s20fe/swap.conf` and a reboot (zram is used first either
+  way).
 
-With both, repeated GPU loads of Ornith-9B (llm_bench with `-load true`, several loads
+With the first two, repeated GPU loads of Ornith-9B (llm_bench with `-load true`, several loads
 per run) went 37 minutes before a crash, against about 3.5 minutes without them. That
 is better, not fixed. In practice:
 
 - Load a model once and keep the chat open; do not reload in a loop.
 - Do not start other memory-hungry programs while a model is loading.
 - A smaller model leaves more room: Qwen3-4B needs 2.3 GB instead of 4.5 GB.
-- Swap on the disk makes a full RAM much worse. `SWAP_SIZE=0` in `config.env` turns
-  it off; a full RAM then ends with the OOM killer instead.
 
 The test tools (an NMI sampler that prints the last moments of a frozen core, a log
 server that keeps working while RAM is full, RAM and DMA sweeps) are in `tools/wedge/`.
@@ -595,7 +608,8 @@ server that keeps working while RAM is full, RAM and DMA sweeps) are in `tools/w
 | `PHONE_HOSTNAME` | host name (also `<name>.local` via mDNS) |
 | `PHONE_USER`, `PHONE_PASSWORD` | admin user, default `ubuntu` / `ubuntu` |
 | `TIMEZONE`, `LOCALE` | system time zone and locale |
-| `SWAP_SIZE` | swap file size, default `2G`; `0` = no swap |
+| `ZRAM_SIZE` | swap in compressed RAM (zram): a share of RAM or a size, default `50%`; `0` = none |
+| `SWAP_SIZE` | swap file `/swapfile` on the disk, e.g. `2G`; default `0` = none (it makes the [memory crash](#crashes-when-memory-runs-out) more likely) |
 | `CHARGE_LIMIT`, `CHARGE_RESUME` | battery charge limit, default 80 % / 75 %; `100` = no limit |
 | `WIFI_SSID`, `WIFI_PASSWORD`, `WIFI_COUNTRY` | network the server joins |
 | `WIFI_MAC` | fixed Wi-Fi MAC (generated), so the DHCP address stays the same |

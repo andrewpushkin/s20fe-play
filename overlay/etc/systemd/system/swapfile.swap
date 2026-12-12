@@ -2,6 +2,8 @@
 Description=Swap file (size: SWAP_SIZE in config.env, /etc/s20fe/swap.conf)
 Requires=s20fe-mkswap.service
 After=s20fe-mkswap.service
+# SWAP_SIZE=0: s20fe-mkswap removes the file
+ConditionPathExists=/swapfile
 
 [Swap]
 What=/swapfile
