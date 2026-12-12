@@ -33,7 +33,8 @@ etc/localtime
 etc/default/locale
 etc/netplan
 etc/systemd/network/10-r8q-wlan.link
-etc/ssh/sshd_config.d/10-s20fe.conf
+etc/ssh/sshd_config.d/20-s20fe-auth.conf
+etc/s20fe/ssh-user.conf
 etc/modprobe.d/s20fe-charge-limit.conf
 etc/s20fe/swap.conf
 etc/s20fe/device.conf

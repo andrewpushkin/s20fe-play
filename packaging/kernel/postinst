@@ -1,0 +1,35 @@
+#!/bin/sh
+set -e
+KREL=@KREL@
+K=/usr/lib/s20fe-kernel
+E=/boot/efi
+[ "$1" = configure ] || exit 0
+depmod -a "$KREL"
+if [ -f /var/lib/s20fe-kernel/running-modules.tar ]; then
+  tar -C /usr/lib/modules --skip-old-files -xf /var/lib/s20fe-kernel/running-modules.tar
+  rm -f /var/lib/s20fe-kernel/running-modules.tar
+  depmod -a "$(uname -r)"
+fi
+
+# the boot files: the phone boots EFI/BOOT/BOOTAA64.EFI and r8q.dtb from the ESP
+if [ "${S20FE_NO_ESP:-0}" = 1 ]; then exit 0; fi          # image build
+if ! ls "$E/EFI/BOOT/BOOTAA64.EFI" >/dev/null 2>&1; then  # (also mounts the ESP)
+  echo "s20fe-kernel: no boot partition at $E: the boot kernel was not changed"
+  exit 0
+fi
+DTB_VARIANT=simpledrm
+[ -r /etc/s20fe/device.conf ] && . /etc/s20fe/device.conf
+DTB=$K/r8q-$DTB_VARIANT.dtb
+[ -s "$DTB" ] || { echo "s20fe-kernel: no $DTB (DTB_VARIANT=$DTB_VARIANT in /etc/s20fe/device.conf)" >&2; exit 1; }
+if cmp -s "$K/Image" "$E/EFI/BOOT/BOOTAA64.EFI" && cmp -s "$DTB" "$E/r8q.dtb"; then
+  echo "s20fe-kernel: kernel $KREL is already on the boot partition"
+  exit 0
+fi
+cp "$E/EFI/BOOT/BOOTAA64.EFI" "$E/EFI/BOOT/BOOTAA64.EFI.bak"
+cp "$E/r8q.dtb" "$E/r8q.dtb.bak"
+cp "$K/Image" "$E/EFI/BOOT/BOOTAA64.EFI"
+cp "$DTB" "$E/r8q.dtb"
+sync
+echo "s20fe-kernel: kernel $KREL installed on the boot partition; it starts after a reboot"
+echo "s20fe-kernel: the previous kernel is kept as $E/EFI/BOOT/BOOTAA64.EFI.bak"
+exit 0

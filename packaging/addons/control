@@ -1,0 +1,15 @@
+Package: s20fe-addons
+Version: @VERSION@
+Architecture: all
+Maintainer: s20fe-play <s20fe-play@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: systemd, udev, python3, kbd, iw, iproute2, curl, zstd, openssh-client
+Recommends: s20fe-kernel
+Section: admin
+Priority: optional
+Homepage: https://github.com/@REPO@
+Description: Galaxy S20 FE (r8q) support files for Ubuntu
+ The services, scripts, settings and firmware that run Ubuntu on the phone:
+ battery, touch, Wi-Fi and USB gadget services, the screen and console
+ setup, GPU driver loading, swap, memory and kernel settings, cloudupdate,
+ Wi-Fi and GPU firmware, and the apt source of this repository.

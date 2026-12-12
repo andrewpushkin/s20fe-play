@@ -26,7 +26,7 @@ besides Docker. Flashing works from Linux, or from Windows through WSL2.
 | Screen | text console that shows the IP address whenever the network changes; landscape with a large font; turns off after 1 min (AMOLED burn-in), on again by touch or any button |
 | GPU | Adreno 650 for compute: OpenCL 3.1 (Mesa rusticl) and Vulkan (Mesa turnip), e.g. to run LLMs ([below](#gpu-and-local-llms-opencl)) |
 | Login | `ubuntu` / `ubuntu` (change it with `passwd`), SSH key or password |
-| Updates | `cloudupdate` on the phone installs the latest GitHub CI build; `make update` installs your own build. No download mode or button presses. |
+| Updates | `sudo apt update && sudo apt upgrade` installs new versions of the phone's own packages (kernel, system files, GPU LLM engine) from GitHub CI; `cloudupdate` reinstalls the whole system from it; `make update` installs your own build. No download mode or button presses. |
 
 **Not supported:** cellular modem, camera, audio, the NPU and the Hexagon DSPs, GPU graphics
 output (the screen is a text console). This is a headless server.
@@ -119,6 +119,50 @@ phone's Wi-Fi MAC address (`WIFI_MAC` in `config.env`, which stays the same acro
 
 ## Updating the phone
 
+### With apt: the phone's packages
+
+Everything this project adds to Ubuntu comes as three Debian packages:
+
+| Package | Contents |
+|---|---|
+| `s20fe-kernel` | the kernel (with its built-in initramfs), both device trees and the kernel modules |
+| `s20fe-addons` | the files from `overlay/` (services, scripts, settings, `cloudupdate`), r8q-arch's Wi-Fi, USB and idle services, the Wi-Fi and GPU firmware, and the apt source below |
+| `s20fe-llm` | MNN built for the GPU (`/usr/lib/s20fe-llm`) and `llm-chat` ([GPU and local LLMs](#gpu-and-local-llms-opencl)) |
+
+GitHub CI builds them on every push, puts them into the image and publishes them with
+each release, which is also a signed apt repository. The phone's apt source
+(`/etc/apt/sources.list.d/s20fe.sources`) points at the latest release, so the usual
+commands update them along with Ubuntu:
+
+```sh
+sudo apt update && sudo apt upgrade     # new s20fe-* versions with everything else
+apt policy s20fe-kernel s20fe-addons s20fe-llm    # what is installed, what is available
+```
+
+- **The kernel.** Installing `s20fe-kernel` puts the new kernel and device tree on the
+  boot partition; the previous ones stay as `BOOTAA64.EFI.bak` and `r8q.dtb.bak`. The new
+  kernel starts after the next reboot.
+- **Only changed packages update.** A package's version comes from the last commit that
+  changed it, so a push that only touches the scripts does not reinstall the kernel.
+- **Your settings stay.** Files this phone was built with (Wi-Fi, host name, swap size,
+  charge limit, screen and SSH options) are not in any package. If you edit a file the
+  package owns in `/etc`, apt asks before replacing it.
+- **Signed.** apt installs only what CI signed with the release signing key (the same
+  key as `cloudupdate` checks, as OpenPGP: `/usr/share/keyrings/s20fe-archive-keyring.gpg`,
+  from `keys/apt-signing.asc`).
+- **Phones built before the packages** get them with a one-time install. The first
+  install sets aside the image's copies of the configuration files that differ from the
+  package as `*.dpkg-old`:
+
+  ```sh
+  sudo cloudupdate          # once: a system that has the apt source; or from the PC:
+  make debs install-debs    # build the packages here and install them over ssh
+  ```
+
+To try your own changes before CI publishes them: `make debs install-debs`.
+
+### Your own build: `make update`
+
 Change something (packages in `scripts/build-rootfs.sh`, files in `overlay/`, kernel
 config, Wi-Fi settings), then:
 
@@ -137,6 +181,7 @@ make update                 # over Wi-Fi or USB; the phone reboots by itself
    router gives the same IP), logs, the swap file, and every password. Add more paths in
    `/etc/s20fe/preserve` on the phone.
 4. Packages you installed with `apt` are **not** kept. Add them to the build instead.
+   (Updating the phone's own packages with apt keeps everything, see above.)
 5. The previous system stays in `/.s20fe-old` until the next update.
 
 To push a new kernel without changing the rootfs, use `make deploy-kernel`.
@@ -183,9 +228,18 @@ cp work/signing/release-signing.pub keys/release-signing.pub      # commit this
 gh secret set RELEASE_SIGNING_KEY < work/signing/release-signing  # private key -> CI
 ```
 
-Keep a backup of the private key. Phones trust the public key that their installed
+The apt repository is signed with the same key. apt only checks OpenPGP signatures, so CI
+turns the SSH key into an OpenPGP key with the same key material
+(`scripts/ssh-to-openpgp.py`, with a fixed creation date, so the fingerprint never changes).
+Phones trust its public half, which a new key also needs:
+
+```sh
+python3 scripts/ssh-to-openpgp.py --public < work/signing/release-signing > keys/apt-signing.asc   # commit this
+```
+
+Keep a backup of the private key. Phones trust the public keys that their installed
 build carries. Install a build with a new key through `make update` once, and
-`cloudupdate` accepts releases signed with that key from then on.
+`cloudupdate` and `apt` accept releases signed with them from then on.
 
 ## Battery charge limit
 
@@ -254,11 +308,21 @@ sudo dmesg | grep -i zap         # "gpu-zap-shader" reserved at 0x100000000, no 
 - The warning `Rusticl warning: Patched Mesa libclc not detected` is harmless.
 - Nothing else is needed: no `RUSTICL_ENABLE` or other environment variables.
 
-### 3. Build the LLM engine (MNN with OpenCL)
+### 3. The LLM engine (MNN with OpenCL)
 
 [MNN](https://github.com/alibaba/MNN) is the LLM engine that runs correctly on this GPU.
-Build it on the phone. Build tools are not part of the image, and packages installed
-with `apt` are not kept across updates, while everything in your home directory is.
+The image has it: the `s20fe-llm` package holds MNN built for the phone with this
+project's patches, and `llm-chat`. It updates with `apt upgrade` like the other packages.
+A phone built before the packages gets it with `sudo apt install s20fe-llm` once it has
+the apt source ([Updating the phone](#with-apt-the-phones-packages)), or with `make mnn`
+from the PC.
+
+```sh
+ls /usr/lib/s20fe-llm      # llm_demo, llm_bench, libMNN*.so; libMNN_CL.so is the OpenCL backend
+llm-chat -h                # chat with a model in ~/models (step 5)
+```
+
+To build another MNN version on the phone yourself:
 
 ```sh
 sudo apt install build-essential cmake ninja-build git
@@ -270,7 +334,8 @@ cmake --build build -j8
 ```
 
 `-DMNN_OPENCL=ON` builds the OpenCL backend as its own library,
-`build/source/backend/opencl/libMNN_CL.so`.
+`build/source/backend/opencl/libMNN_CL.so`. Use your build's paths instead of
+`/usr/lib/s20fe-llm` below.
 
 ### 4. Download a model and point it at OpenCL
 
@@ -299,7 +364,9 @@ The settings in `gpu.json` that matter for the GPU:
 ```sh
 cd ~/models/Qwen3-4B-MNN
 echo 'What is the capital of France? /no_think' > prompt.txt
-LD_PRELOAD=~/MNN/build/source/backend/opencl/libMNN_CL.so ~/MNN/build/llm_demo gpu.json prompt.txt
+L=/usr/lib/s20fe-llm
+LD_LIBRARY_PATH=$L LD_PRELOAD=$L/libMNN_CL.so $L/llm_demo gpu.json prompt.txt
+llm-chat -m Qwen3-4B-MNN 'What is the capital of France?'   # the same, with the settings made for you
 ```
 
 - `LD_PRELOAD` loads the OpenCL backend library. Without it MNN prints
@@ -315,18 +382,18 @@ LD_PRELOAD=~/MNN/build/source/backend/opencl/libMNN_CL.so ~/MNN/build/llm_demo g
 
 ### Build and convert from the PC (Qwen3.5 and Ornith models)
 
-Steps 3 to 5 also run from the PC. It builds MNN in Docker instead of on the phone, and adds
-two things: a patch that lets MNN build its GPU kernels for Qwen3.5-family models (Ornith
-included), and a converter that turns any Hugging Face model into a 4-bit MNN model:
+The PC builds MNN in Docker, the same way CI builds `s20fe-llm`: with a patch that lets
+MNN build its GPU kernels for Qwen3.5-family models (Ornith included). It also builds a
+converter that turns any Hugging Face model into a 4-bit MNN model:
 
 ```sh
-make mnn                                          # build MNN, install it in ~/mnn on the phone
+make mnn                                          # build MNN and the converter, install s20fe-llm on the phone
 make llm-convert MODEL=ornith-ai/Ornith-1.5-9B    # -> ~/models/Ornith-1.5-9B-MNN on the phone
 make chat                                         # chat with Ornith on the GPU
 make chat ARGS="-m Qwen3.5-0.8B-MNN 'Why is the sky blue?'"   # one answer from another model
 ```
 
-- `scripts/llm-chat.sh` is installed on the phone too, as `~/mnn/llm-chat.sh`, with the
+- `scripts/llm-chat.sh` is on the phone too, as `llm-chat` (from `s20fe-llm`), with the
   same options: `-m` model, `-t` let the model think, `-c` CPU instead of GPU,
   `-n` longest answer, `-l` list the models, `-h` help.
 - Converting a 9B model downloads 19 GB of original weights to `work/llm/<name>/hf` and
@@ -475,7 +542,9 @@ make ssh            log in (CMD='...' runs one command)
 make wifi-ip        save the phone's Wi-Fi IP for make ssh
 make update         replace the running system with the new build
 make deploy-kernel  push only a new kernel
-make mnn            build the GPU LLM engine (MNN) and install it on the phone
+make debs           build the phone's packages (s20fe-addons, s20fe-kernel, s20fe-llm)
+make install-debs   install them on the running phone over ssh
+make mnn            build the GPU LLM engine (MNN) and the converter, install s20fe-llm
 make llm-convert    convert a Hugging Face LLM (MODEL=...) and install it on the phone
 make chat           chat with an LLM on the phone's GPU (ARGS='...')
 make shell          shell in the build container
@@ -501,8 +570,11 @@ versions.env          pinned upstream versions
 config/server.config  kernel config additions for a server (containers, netfilter, wireguard)
 initramfs/            update hook added to the r8q-arch initramfs
 patches/              kernel patches (MAX77705 charge limit, GPU zap shader region)
-overlay/              files copied into the Ubuntu rootfs
-scripts/              build, flash, install and update steps; LLM on the GPU (mnn-build, llm-convert, llm-chat)
+overlay/              files the s20fe-addons package installs on the phone
+packaging/            package metadata and install scripts (s20fe-addons, s20fe-kernel, s20fe-llm)
+keys/                 public keys phones trust: releases (cloudupdate) and the apt repository
+scripts/              build, flash, install and update steps; packages and the apt repository
+                      (build-debs, build-apt-repo, install-debs); LLM on the GPU (mnn-build, llm-convert, llm-chat)
 tools/wedge/          tools used to study the crashes when memory runs out
 windows/              USB bridge helper for WSL
 ```

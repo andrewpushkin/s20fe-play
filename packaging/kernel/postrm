@@ -1,0 +1,8 @@
+#!/bin/sh
+# depmod's index files are not part of the package
+set -e
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+  find /usr/lib/modules/@KREL@ -maxdepth 1 -name 'modules.*' -delete 2>/dev/null || true
+  rmdir --ignore-fail-on-non-empty /usr/lib/modules/@KREL@ 2>/dev/null || true
+fi
+exit 0

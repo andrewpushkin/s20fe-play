@@ -1,0 +1,13 @@
+Package: s20fe-llm
+Version: @VERSION@
+Architecture: arm64
+Maintainer: s20fe-play <s20fe-play@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: s20fe-addons, libc6, libstdc++6, libgcc-s1, python3, util-linux, mesa-opencl-icd, ocl-icd-libopencl1, ocl-icd-opencl-dev
+Section: misc
+Priority: optional
+Homepage: https://github.com/@REPO@
+Description: Local LLMs on the Galaxy S20 FE's GPU
+ MNN (@MNN@, with this project's OpenCL patches) built for the phone, which
+ runs language models on the Adreno 650 GPU through OpenCL (Mesa rusticl) or
+ on the CPU, and llm-chat, which chats with a model from ~/models.

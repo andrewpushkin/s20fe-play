@@ -1,0 +1,29 @@
+#!/bin/sh
+# First install over a system made by an older image build, which copied these files in
+# without a package. Two files were edited per phone by that build: move their phone's
+# own lines to files this package does not own. Then set aside the image's copies of the
+# configuration files that differ from this package's, so dpkg installs ours without a
+# question per file (the old copy stays next to it as *.dpkg-old).
+set -e
+if [ "$1" = install ] && [ -z "${2:-}" ]; then
+  f=/etc/ssh/sshd_config.d/10-s20fe.conf
+  a=/etc/ssh/sshd_config.d/20-s20fe-auth.conf
+  if [ -f "$f" ] && [ ! -e "$a" ] && grep -qE '^(PasswordAuthentication|KbdInteractiveAuthentication) ' "$f"; then
+    grep -E '^(PasswordAuthentication|KbdInteractiveAuthentication) ' "$f" > "$a"
+  fi
+  f=/etc/systemd/system/s20fe-ip-notify.service
+  u=/etc/s20fe/ssh-user.conf
+  if [ -f "$f" ] && [ ! -e "$u" ] && grep -q '^Environment=SSH_USER=' "$f"; then
+    mkdir -p /etc/s20fe
+    sed -n 's/^Environment=SSH_USER=/SSH_USER=/p' "$f" > "$u"
+  fi
+  while read -r sum path; do
+    [ -f "$path" ] || continue
+    [ "$(md5sum < "$path" | cut -d' ' -f1)" = "$sum" ] && continue
+    mv "$path" "$path.dpkg-old"
+    echo "s20fe-addons: replacing $path (the previous copy is $path.dpkg-old)"
+  done <<'SUMS'
+@CONFFILE_MD5SUMS@
+SUMS
+fi
+exit 0

@@ -4,25 +4,11 @@
 # Needs no kernel, so CI builds it in parallel with the kernel.
 # Runs in the builder container as root (--privileged: binfmt + chroot).
 . "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/chroot.sh"
 [ "$(id -u)" = 0 ] || die "run as root in the container"
 fetch_r8q_arch
 
-# qemu-aarch64 for the arm64 chroot. F flag = the interpreter is opened now, so it
-# also works inside the chroot. Registered in the (WSL) kernel until it reboots.
-[ -e /proc/sys/fs/binfmt_misc/register ] || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
-if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
-  QEMU="$(command -v qemu-aarch64-static || command -v qemu-aarch64)"
-  file -L "$QEMU" | grep -q 'static' || die "$QEMU is not static"
-  # The \x escapes must reach the kernel as literal text (it decodes them itself).
-  # Never let printf/echo -e expand them: a \x00 would truncate the magic, the entry
-  # would then match EVERY 64-bit ELF (qemu included) and all exec()s fail with ELOOP.
-  REG=':qemu-aarch64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:'"$QEMU"':F'
-  printf '%s\n' "$REG" > /proc/sys/fs/binfmt_misc/register
-  # sanity: the entry must be for aarch64 only (e_machine 0xb7)
-  grep -q '^magic 7f454c460201010000000000000000000200b700$' /proc/sys/fs/binfmt_misc/qemu-aarch64 \
-    || { echo -1 > /proc/sys/fs/binfmt_misc/qemu-aarch64; die "binfmt registration malformed, removed"; }
-  log "registered qemu-aarch64 binfmt"
-fi
+register_qemu_binfmt
 
 PKGS=(
   systemd systemd-sysv systemd-resolved systemd-timesyncd udev dbus libpam-systemd kmod
@@ -49,48 +35,18 @@ mmdebstrap --mode=root --arch=arm64 --variant=minbase \
   "deb $UBUNTU_MIRROR $UBUNTU_SUITE-updates main restricted universe multiverse" \
   "deb $UBUNTU_MIRROR $UBUNTU_SUITE-security main restricted universe multiverse"
 
-mount_chroot() { for d in proc sys dev dev/pts; do mount --bind "/$d" "$R/$d"; done; }
-umount_chroot() { for d in dev/pts dev sys proc; do umount -l "$R/$d" 2>/dev/null || true; done; }
-trap umount_chroot EXIT
-mount_chroot
+trap 'umount_chroot "$R"' EXIT
+mount_chroot "$R"
 in_root() { chroot "$R" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 "$@"; }
 
-log "Wi-Fi firmware"
-FW="$R/usr/lib/firmware/ath11k/QCA6390/hw2.0"
-mkdir -p "$FW"
-for f in amss.bin board-2.bin m3.bin; do
-  [ -s "$WORK/fw/$f" ] || curl -fsSL --create-dirs -o "$WORK/fw/$f" "$LINUX_FIRMWARE_URL/ath11k/QCA6390/hw2.0/$f"
-  install -m644 "$WORK/fw/$f" "$FW/$f"
-done
-
-log "GPU firmware (the Samsung-signed zap shader is copied from apnhlos on the phone)"
-for f in a650_sqe.fw a650_gmu.bin; do
-  [ -s "$WORK/fw/$f" ] || curl -fsSL --create-dirs -o "$WORK/fw/$f" "$LINUX_FIRMWARE_URL/qcom/$f"
-  install -Dm644 "$WORK/fw/$f" "$R/usr/lib/firmware/qcom/$f"
-done
-
-log "r8q device services (from r8q-arch) + server overlay"
-RO="$R8Q/rootfs"
-install -Dm644 "$RO/etc/systemd/system/r8q-wifi.service"       "$R/etc/systemd/system/r8q-wifi.service"
-install -Dm644 "$RO/etc/systemd/system/r8q-usb-gadget.service" "$R/etc/systemd/system/r8q-usb-gadget.service"
-install -Dm755 "$RO/usr/local/sbin/r8q-usb-gadget-up.sh"       "$R/usr/local/sbin/r8q-usb-gadget-up.sh"
-install -Dm644 "$RO/etc/modprobe.d/r8q-wifi-blacklist.conf"    "$R/etc/modprobe.d/r8q-wifi-blacklist.conf"
-install -Dm644 "$RO/etc/modprobe.d/r8q-camera-blacklist.conf"  "$R/etc/modprobe.d/r8q-camera-blacklist.conf"
-install -Dm644 "$RO/etc/tmpfiles.d/50-r8q-cpuidle.conf"        "$R/etc/tmpfiles.d/50-r8q-cpuidle.conf"
-install -Dm644 "$RO/etc/sysctl.d/50-r8q-printk.conf"           "$R/etc/sysctl.d/50-r8q-printk.conf"
-install -Dm644 "$RO/etc/systemd/journald.conf.d/r8q-sync.conf" "$R/etc/systemd/journald.conf.d/r8q-sync.conf"
-install -Dm644 "$RO/etc/systemd/network/20-usb0.network"       "$R/etc/systemd/network/20-usb0.network"
-install -Dm755 "$RO/usr/local/sbin/r8q-noidle.sh"              "$R/usr/local/sbin/r8q-noidle.sh"
-install -Dm644 "$RO/etc/systemd/system/r8q-noidle.service"     "$R/etc/systemd/system/r8q-noidle.service"
-# Ubuntu paths / ordering
-sed -i 's|/usr/bin/modprobe|/usr/sbin/modprobe|g; s|^After=r8q-battery.service r8q-touch.service|After=r8q-battery.service|' \
-  "$R/etc/systemd/system/r8q-wifi.service"
-sed -i 's|^After=multi-user.target|After=r8q-battery.service\nWants=r8q-battery.service|' \
-  "$R/etc/systemd/system/r8q-usb-gadget.service"
-printf '\n[Link]\nRequiredForOnline=no\n' >> "$R/etc/systemd/network/20-usb0.network"
-# root owns everything: the checkout's owner (the PC user, uid 1000 = the phone user)
-# must not own /etc, /usr or root-run scripts
-cp -a --no-preserve=ownership "$SRC/overlay/." "$R/"
+# Everything this project adds to Ubuntu comes as a package, so later updates with apt
+# own every file: overlay/, r8q-arch's device services, Wi-Fi and GPU firmware, and the
+# apt source of this repository.
+log "s20fe-addons package"
+"$SRC/scripts/build-debs.sh" addons
+cp "$OUTD"/debs/s20fe-addons_*.deb "$R/tmp/"
+in_root sh -c 'dpkg -i /tmp/s20fe-addons_*.deb'
+rm -f "$R"/tmp/s20fe-addons_*.deb
 
 log "system configuration"
 echo "$PHONE_HOSTNAME" > "$R/etc/hostname"
@@ -143,7 +99,8 @@ if [ -n "${SSH_AUTHORIZED_KEYS_FILE:-}" ] && [ -f "/hostkeys/$(basename "$SSH_AU
 fi
 chmod 600 "$SSHD/authorized_keys"
 in_root chown -R "$PHONE_USER:$PHONE_USER" "/home/$PHONE_USER/.ssh"
-printf "PasswordAuthentication %s\nKbdInteractiveAuthentication %s\n" "${SSH_PASSWORD_AUTH:-yes}" "${SSH_PASSWORD_AUTH:-yes}" >> "$R/etc/ssh/sshd_config.d/10-s20fe.conf"
+# this phone's own setting, so not in the s20fe-addons package
+printf "PasswordAuthentication %s\nKbdInteractiveAuthentication %s\n" "${SSH_PASSWORD_AUTH:-yes}" "${SSH_PASSWORD_AUTH:-yes}" > "$R/etc/ssh/sshd_config.d/20-s20fe-auth.conf"
 # fresh host keys for this build
 rm -f "$R"/etc/ssh/ssh_host_*
 in_root ssh-keygen -A >/dev/null
@@ -184,11 +141,9 @@ else
   warn "WIFI_SSID is empty: no Wi-Fi config (USB networking only). Set it in config.env and rebuild."
 fi
 
-# services
-sed -i "/^\[Service\]/a Environment=SSH_USER=$PHONE_USER" "$R/etc/systemd/system/s20fe-ip-notify.service"
-in_root systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon \
-  r8q-battery.service r8q-wifi.service r8q-usb-gadget.service s20fe-ip-notify.service \
-  r8q-touch.service s20fe-screen.service s20fe-console.service s20fe-gpu.service >/dev/null 2>&1
+# services (s20fe-addons enabled its own)
+echo "SSH_USER=$PHONE_USER" > "$R/etc/s20fe/ssh-user.conf"
+in_root systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon >/dev/null 2>&1
 in_root systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target \
   suspend-then-hibernate.target >/dev/null 2>&1
 mkdir -p "$R/var/log/journal"
@@ -240,7 +195,7 @@ rm -f "$R/var/lib/dbus/machine-id"
 in_root apt-get clean
 rm -rf "$R/var/lib/apt/lists/"* "$R/tmp/"* "$R/root/.bash_history"
 
-umount_chroot; trap - EXIT
+umount_chroot "$R"; trap - EXIT
 log "packing rootfs"
 tar -C "$R" --numeric-owner --xattrs --xattrs-include='*' --acls -cf - . | zstd -q -T0 -10 -f -o "$OUTD/rootfs-base.tar.zst"
 rm -rf "$R"

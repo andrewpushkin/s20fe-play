@@ -1,0 +1,12 @@
+#!/bin/sh
+# An upgrade to another kernel release removes the running kernel's modules before the
+# reboot, so modules not loaded yet could not be loaded. Keep a copy for postinst.
+set -e
+if [ "$1" = upgrade ]; then
+  run=$(uname -r)
+  if [ "$run" != "@KREL@" ] && [ -d "/usr/lib/modules/$run" ]; then
+    mkdir -p /var/lib/s20fe-kernel
+    tar -C /usr/lib/modules -cf /var/lib/s20fe-kernel/running-modules.tar "$run"
+  fi
+fi
+exit 0

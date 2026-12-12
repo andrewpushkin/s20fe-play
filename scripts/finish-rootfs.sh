@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Add the kernel modules to the base rootfs:
-#   work/out/rootfs-base.tar.zst + modules.tar.zst -> work/out/rootfs.tar.zst
-# Runs in the builder container as root (keeps file owners). Needs no emulation:
-# the host depmod indexes the arm64 modules.
+# Add the kernel and the GPU LLM engine to the base rootfs, as packages:
+#   work/out/rootfs-base.tar.zst + s20fe-kernel (+ s20fe-llm) -> work/out/rootfs.tar.zst
+# s20fe-llm goes in when the MNN runtime is built (scripts/mnn-build.sh --runtime).
+# Runs in the builder container as root (--privileged: binfmt + chroot).
 . "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/chroot.sh"
 [ "$(id -u)" = 0 ] || die "run as root in the container"
 for f in rootfs-base.tar.zst modules.tar.zst kernel.release; do
   [ -s "$OUTD/$f" ] || die "missing work/out/$f (make rootfs-base kernel)"
@@ -13,9 +14,25 @@ R=/tmp/rootfs-final
 rm -rf "$R"; mkdir -p "$R"
 TAR=(--numeric-owner --xattrs --xattrs-include='*' --acls)
 zstd -dc "$OUTD/rootfs-base.tar.zst" | tar -C "$R" "${TAR[@]}" -xpf -
-log "kernel modules ($KREL)"
-zstd -dc "$OUTD/modules.tar.zst" | tar -C "$R/usr" --no-same-owner -xf -   # owned by root
-depmod -b "$R" -a "$KREL"
+log "s20fe-kernel package ($KREL)"
+"$SRC/scripts/build-debs.sh" kernel
+DEBS=("$OUTD"/debs/s20fe-kernel_*.deb)
+if [ -x "$WORK/mnn/phone/llm_demo" ]; then
+  log "s20fe-llm package"
+  "$SRC/scripts/build-debs.sh" llm
+  DEBS+=("$OUTD"/debs/s20fe-llm_*.deb)
+else
+  warn "no MNN runtime in work/mnn/phone (scripts/mnn-build.sh --runtime): the image has no s20fe-llm"
+fi
+register_qemu_binfmt
+mkdir -p "$R/tmp/debs"; cp "${DEBS[@]}" "$R/tmp/debs/"
+trap 'umount_chroot "$R"' EXIT
+mount_chroot "$R"
+# S20FE_NO_ESP: an image build, the kernel goes on the ESP when the image is installed
+chroot "$R" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 S20FE_NO_ESP=1 \
+  sh -c 'dpkg -i /tmp/debs/*.deb'
+umount_chroot "$R"; trap - EXIT
+rm -r "$R/tmp/debs"
 [ -s "$R/usr/lib/modules/$KREL/modules.dep" ] || die "depmod produced no modules.dep"
 echo "KERNEL=$KREL" >> "$R/etc/s20fe-release"
 cp "$R/etc/s20fe-release" "$OUTD/s20fe-release"

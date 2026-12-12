@@ -2,6 +2,8 @@
 #
 #   make usb          start the Windows->WSL USB bridge (one UAC prompt; keep its window open)
 #   make build        docker image + kernel + UEFI + vbmeta + Ubuntu rootfs (no phone needed)
+#   make debs         the phone's packages (s20fe-addons, s20fe-kernel, s20fe-llm) -> work/out/debs
+#   make install-debs install them on the running phone over ssh (CI publishes them for apt)
 #   make info         check model / bootloader state over adb (Android, USB debugging on)
 #   make download     reboot Android into download mode
 #   make flash        flash vbmeta + UEFI (phone in download mode)
@@ -12,7 +14,8 @@
 #   make deploy-kernel  push a rebuilt kernel to the running phone
 #   make update       replace the running phone's Ubuntu with the new build over
 #                     ssh (rootfs + kernel; keeps /home, host keys, passwords)
-#   make mnn          build the GPU LLM engine (MNN) and install it on the phone
+#   make mnn          build the GPU LLM engine (MNN) and the model converter, install
+#                     s20fe-llm on the phone
 #   make llm-convert MODEL=ornith-ai/Ornith-1.5-9B
 #                     convert a Hugging Face LLM for the GPU and install it on the phone
 #   make chat         chat with the LLM on the phone's GPU (ARGS="-m NAME", ARGS="'question'")
@@ -37,13 +40,15 @@ FIXOWN      = docker run --rm -v $(CURDIR):/src $(IMAGE) chown -R $(UID_GID) /sr
 WORKDIRS    = mkdir -p work/out work/.home work/.adb
 
 OUT := work/out
+MNN_RT := work/mnn/phone/llm_demo
 
 .PHONY: help all build image config usb usb-status info download flash flash-os images install net tether mnn llm-convert chat \
+        debs addons-deb kernel-deb llm-deb install-debs \
         ssh wifi-ip deploy-kernel update kernel uefi vbmeta rootfs rootfs-base shell clean distclean
 .DEFAULT_GOAL := help
 
 help:
-	@sed -n '2,20p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '2,23p' Makefile | sed 's/^# \{0,1\}//'
 
 all: build
 
@@ -84,10 +89,11 @@ $(OUT)/vbmeta.img:
 # in last
 rootfs: $(OUT)/rootfs.tar.zst
 rootfs-base: $(OUT)/rootfs-base.tar.zst
-$(OUT)/rootfs-base.tar.zst: config.env scripts/build-rootfs.sh $(shell find overlay keys -type f)
+$(OUT)/rootfs-base.tar.zst: config.env scripts/build-rootfs.sh scripts/build-debs.sh scripts/chroot.sh $(shell find overlay keys packaging/addons -type f)
 	@$(WORKDIRS)
 	$(RUN_ROOT) ./scripts/build-rootfs.sh; rc=$$?; $(FIXOWN); exit $$rc
-$(OUT)/rootfs.tar.zst: $(OUT)/rootfs-base.tar.zst $(OUT)/Image scripts/finish-rootfs.sh
+$(OUT)/rootfs.tar.zst: $(OUT)/rootfs-base.tar.zst $(OUT)/Image $(MNN_RT) scripts/finish-rootfs.sh scripts/build-debs.sh scripts/chroot.sh \
+                       $(shell find packaging/kernel packaging/llm -type f) scripts/llm-chat.sh
 	@$(WORKDIRS)
 	$(RUN_ROOT) ./scripts/finish-rootfs.sh; rc=$$?; $(FIXOWN); exit $$rc
 
@@ -126,9 +132,30 @@ tether:
 ssh:
 	@./scripts/ssh.sh $(CMD)
 
+# ---------- packages ----------
+# s20fe-addons is also built by the rootfs build, s20fe-kernel and s20fe-llm by finish-rootfs
+debs: addons-deb kernel-deb llm-deb
+addons-deb:
+	@$(WORKDIRS)
+	$(RUN_USER) ./scripts/build-debs.sh addons
+kernel-deb: $(OUT)/Image
+	@$(WORKDIRS)
+	$(RUN_USER) ./scripts/build-debs.sh kernel
+llm-deb: $(MNN_RT)
+	@$(WORKDIRS)
+	$(RUN_USER) ./scripts/build-debs.sh llm
+install-debs:
+	./scripts/install-debs.sh
+
 # ---------- LLM on the GPU (MNN) ----------
+# the phone runtime alone (for the s20fe-llm package)
+$(MNN_RT): scripts/mnn-build.sh $(wildcard scripts/mnn/*.patch)
+	./scripts/mnn-build.sh --runtime
+
 mnn:
 	./scripts/mnn-build.sh
+	$(MAKE) llm-deb
+	./scripts/install-debs.sh $(OUT)/debs/s20fe-llm_*.deb
 
 llm-convert:
 	@[ -n "$(MODEL)" ] || { echo 'usage: make llm-convert MODEL=<huggingface-repo> [LLM_NAME=<name-on-phone>]'; exit 1; }

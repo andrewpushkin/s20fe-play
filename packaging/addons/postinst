@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+# the services the image build used to enable
+UNITS="r8q-battery.service r8q-touch.service r8q-wifi.service r8q-usb-gadget.service
+  s20fe-ip-notify.service s20fe-screen.service s20fe-console.service s20fe-gpu.service"
+if [ "$1" = configure ]; then
+  if [ -z "${2:-}" ]; then
+    systemctl enable $UNITS >/dev/null 2>&1
+    [ -f /etc/s20fe/swap.conf ] && systemctl enable swapfile.swap >/dev/null 2>&1
+  fi
+  if [ -d /run/systemd/system ]; then          # a running system, not an image build
+    systemctl daemon-reload
+    sysctl -q -p /etc/sysctl.d/60-r8q-server.conf || true
+    udevadm control --reload || true
+    [ -n "${2:-}" ] && systemctl try-restart s20fe-screen.service s20fe-ip-notify.service || true
+  fi
+fi
+exit 0

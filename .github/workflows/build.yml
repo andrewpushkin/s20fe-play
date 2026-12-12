@@ -1,10 +1,13 @@
-# Builds the kernel and a generic Ubuntu rootfs and publishes them as a signed GitHub
-# Release. Phones install the latest release with `cloudupdate`.
+# Builds the kernel, the GPU LLM engine and a generic Ubuntu rootfs and publishes them as
+# a signed GitHub Release. Each release is also a signed apt repository with the phone's
+# packages (s20fe-addons, s20fe-kernel, s20fe-llm): phones update with `apt upgrade`
+# (their apt source is the latest release), or reinstall everything with `cloudupdate`.
 # The build has no personal settings (no Wi-Fi, no keys): cloudupdate keeps the
-# phone's own configuration.
+# phone's own configuration, and the packages never contain it.
 #
-#   builder ──┬── kernel ──────┬── publish (add modules, sign, release)
-#             └── rootfs-base ─┘
+#   builder ──┬── kernel ──────┬── publish (packages into the rootfs, apt index, sign, release)
+#             └── rootfs-base ─┤
+#   llm (MNN for the phone) ───┘
 # The builder image is cached in ghcr.io (keyed by the Dockerfile) and the kernel in
 # the Actions cache (keyed by its inputs), so a push that only changes the rootfs
 # side skips both.
@@ -23,9 +26,17 @@ on:
       - overlay/**
       - patches/**
       - keys/**
+      - packaging/**
       - scripts/build-kernel.sh
       - scripts/build-rootfs.sh
       - scripts/finish-rootfs.sh
+      - scripts/build-debs.sh
+      - scripts/chroot.sh
+      - scripts/build-apt-repo.sh
+      - scripts/ssh-to-openpgp.py
+      - scripts/mnn-build.sh
+      - scripts/mnn/**
+      - scripts/llm-chat.sh
       - scripts/lib.sh
       - .github/workflows/build.yml
   workflow_dispatch:
@@ -103,11 +114,32 @@ jobs:
             work/out/modules.tar.zst
             work/out/kernel.release
 
+  # MNN for the phone (arm64 cross build), for the s20fe-llm package
+  llm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: work/mnn/phone
+          key: mnn-${{ hashFiles('scripts/mnn-build.sh', 'scripts/mnn/**') }}
+      - name: Build the MNN phone runtime
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: ./scripts/mnn-build.sh --runtime
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mnn-runtime
+          retention-days: 1
+          path: work/mnn/phone
+
   rootfs-base:
     needs: builder
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0     # package versions come from the commit history
       - name: Build the base rootfs
         env:
           IMAGE: ${{ needs.builder.outputs.image }}
@@ -121,26 +153,46 @@ jobs:
         with:
           name: rootfs-base
           retention-days: 1
-          path: work/out/rootfs-base.tar.zst
+          path: |
+            work/out/rootfs-base.tar.zst
+            work/out/debs/s20fe-addons_*.deb
 
   publish:
-    needs: [builder, kernel, rootfs-base]
+    needs: [builder, kernel, rootfs-base, llm]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0     # package versions come from the commit history
       - uses: actions/download-artifact@v8
         with:
+          pattern: '{kernel,rootfs-base}'
           path: work/out
           merge-multiple: true
-      - name: Add the kernel modules to the rootfs
+      - uses: actions/download-artifact@v8
+        with:
+          name: mnn-runtime
+          path: work/mnn/phone
+      - name: Install the kernel and LLM packages into the rootfs
         env:
           IMAGE: ${{ needs.builder.outputs.image }}
         run: |
           echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker pull -q "$IMAGE" && docker tag "$IMAGE" s20fe-builder
           cp config.env.example config.env
-          # use the downloaded kernel and base rootfs as they are
-          make -o work/out/rootfs-base.tar.zst -o work/out/Image work/out/rootfs.tar.zst
+          sed -i "s|^CLOUDUPDATE_REPO=.*|CLOUDUPDATE_REPO=${GITHUB_REPOSITORY}|" config.env
+          chmod 755 work/mnn/phone/llm_demo work/mnn/phone/llm_bench   # artifacts lose the x bit
+          # use the downloaded kernel, base rootfs and MNN as they are
+          make -o work/out/rootfs-base.tar.zst -o work/out/Image -o work/mnn/phone/llm_demo work/out/rootfs.tar.zst
+          ls -l work/out/debs
+
+      - name: Signed apt repository
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          # signed with the release key, as OpenPGP (scripts/ssh-to-openpgp.py)
+          docker run --rm -e RELEASE_SIGNING_KEY -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src s20fe-builder \
+            ./scripts/build-apt-repo.sh work/out/debs work/out/apt
 
       - name: Checksums and signature
         env:
@@ -165,10 +217,12 @@ jobs:
           set -euo pipefail
           cd work/out
           TAG="build-$(date -u +%Y%m%d-%H%M)-${GITHUB_SHA::7}"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+          # a draft until every file is up: phones read the latest release as their apt repository
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
             --title "Build $(date -u +%Y-%m-%d) ${GITHUB_SHA::7}" \
-            --notes "Kernel $(cat kernel.release), Ubuntu rootfs built from ${GITHUB_SHA}. Signed; install on the phone with \`cloudupdate\`." \
-            rootfs.tar.zst Image r8q-simpledrm.dtb r8q-msm.dtb SHA256SUMS SHA256SUMS.sig s20fe-release
+            --notes "Kernel $(cat kernel.release), Ubuntu rootfs built from ${GITHUB_SHA}. Signed. On the phone: \`sudo apt update && sudo apt upgrade\` installs the new packages ($(cd apt && ls *.deb | tr '\n' ' ')), or \`cloudupdate\` reinstalls the whole system." \
+            rootfs.tar.zst Image r8q-simpledrm.dtb r8q-msm.dtb SHA256SUMS SHA256SUMS.sig s20fe-release apt/*
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           # keep the 5 newest builds
           gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
             -q '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' |

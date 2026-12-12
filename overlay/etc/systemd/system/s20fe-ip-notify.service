@@ -3,6 +3,8 @@ Description=Show IP addresses on the phone screen when they change
 After=systemd-networkd.service getty@tty1.service
 
 [Service]
+# SSH_USER: the user named in the ssh hint (written by the build)
+EnvironmentFile=-/etc/s20fe/ssh-user.conf
 ExecStart=/usr/local/sbin/s20fe-ip-notify
 Restart=always
 RestartSec=5
