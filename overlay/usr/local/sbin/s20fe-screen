@@ -10,12 +10,22 @@ the login console (tty1).
 
 Other programs wake the screen by touching /run/s20fe-screen.wake
 (s20fe-ip-notify does, to show a new IP address).
+
+Kernel messages would still light the dark screen: the console prints them on the
+active console (tty8 too), and the boot console efifb0 (kept by keep_bootcon)
+draws them straight into the framebuffer. So while the screen is off, the console
+log level is lowered to show only emergencies (a kernel panic), and put back when
+the screen turns on. dmesg and the journal still get every message, and ramoops
+still saves the kernel log at a panic.
 """
 import fcntl, glob, os, select, time
 
 SHOW_VT = 1          # login console
 DARK_VT = 8          # empty console, no getty (logind's autovt covers tty1-6)
 WAKE_FILE = "/run/s20fe-screen.wake"
+PRINTK = "/proc/sys/kernel/printk"
+SAVED_LEVEL = "/run/s20fe-screen.loglevel"   # console log level to restore on wake
+DARK_LEVEL = "1"     # print only KERN_EMERG while dark
 VT_ACTIVATE, VT_WAITACTIVE = 0x5606, 0x5607
 timeout = float(os.environ.get("SCREEN_OFF_MINUTES", "1")) * 60
 
@@ -46,6 +56,33 @@ def active_vt():
     except (OSError, ValueError):
         return SHOW_VT
 
+
+def quiet_console():
+    try:
+        level = open(PRINTK).read().split()[0]
+        if level != DARK_LEVEL:
+            open(SAVED_LEVEL, "w").write(level)
+            open(PRINTK, "w").write(DARK_LEVEL)
+    except OSError as e:
+        print(f"cannot lower the console log level: {e}", flush=True)
+
+
+def restore_console():
+    try:
+        level = open(SAVED_LEVEL).read().strip()
+    except OSError:
+        return
+    try:
+        open(PRINTK, "w").write(level)
+        os.unlink(SAVED_LEVEL)
+    except OSError as e:
+        print(f"cannot restore the console log level: {e}", flush=True)
+
+
+# a previous run may have stopped while the screen was off: start with it on
+restore_console()
+if active_vt() == DARK_VT:
+    switch(SHOW_VT)
 
 # the kernel's own console blanking does nothing on this panel: turn it off
 write_tty(SHOW_VT, "\033[9;0]")
@@ -105,9 +142,11 @@ while True:
         if dark:
             dark = False
             switch(SHOW_VT)
+            restore_console()
     elif timeout and not dark and now - last_input >= timeout:
         if active_vt() == SHOW_VT:      # leave other consoles alone
             dark = True
+            quiet_console()
             write_tty(DARK_VT, "\033[2J\033[H\033[?25l")
             switch(DARK_VT)
         else:

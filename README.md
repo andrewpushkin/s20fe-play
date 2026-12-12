@@ -451,7 +451,7 @@ server that keeps working while RAM is full, RAM and DMA sweeps) are in `tools/w
 | `WIFI_MAC` | fixed Wi-Fi MAC (generated), so the DHCP address stays the same |
 | `SSH_AUTHORIZED_KEYS_FILE` | extra public key(s) to authorize |
 | `SSH_PASSWORD_AUTH` | allow password logins over SSH |
-| `SCREEN_OFF_MINUTES` | screen turns off after this many idle minutes, default `1`; `0` = never |
+| `SCREEN_OFF_MINUTES` | screen turns off after this many idle minutes, default `1`; `0` = never. While it is off, kernel messages are not printed on it (only a panic is), so a flood of errors cannot keep it lit; `dmesg` still has them |
 | `SCREEN_ROTATE`, `CONSOLE_FONT`, `CONSOLE_FONT_DOUBLE` | console orientation (default landscape) and font (default Terminus 12×24 drawn at double size: 100×22 characters) |
 | `DTB_VARIANT` | `simpledrm` (text console, recommended) or `msm` |
 | `GPU` | `yes` (default): load the GPU driver at boot for OpenCL/Vulkan compute; `no`: GPU off |
