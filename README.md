@@ -362,8 +362,11 @@ off): MNN CPU 11, MNN GPU 10, llama.cpp Q4_0 9. All three wrote working `is_prim
 and `fib` functions. The GPU computes in fp16, so its greedy answers can differ from
 the CPU's.
 
-llama.cpp puts its threads on the slow cores unless it is pinned with
-`taskset -c 4-7` (or `docker run --cpuset-cpus 4-7`).
+Both CPU engines need pinning to the big cores (4-7); otherwise the scheduler often
+leaves their threads on the slow ones. Unpinned, MNN ran Ornith-9B at 5.8 tokens/s for
+the prompt and 1.8 for generation, about a third of the table. `llm-chat.sh -c` pins
+MNN itself; run llama.cpp with `taskset -c 4-7` (or `docker run --cpuset-cpus 4-7`).
+The GPU numbers do not depend on it.
 
 **Limits:**
 

@@ -68,12 +68,15 @@ EOF
 export LD_LIBRARY_PATH=~/mnn
 # without the OpenCL library preloaded MNN silently falls back to the CPU
 [ "$BACKEND" = opencl ] && export LD_PRELOAD=~/mnn/libMNN_CL.so
+# MNN does not pin its threads on Linux, and the scheduler often leaves them on the slow
+# cores (0-3): Ornith-9B then generates 1.8 tokens/s instead of 4.8. Use the big cores.
+PIN=(); [ "$BACKEND" = cpu ] && PIN=(taskset -c 4-7)
 cd "$D"
 if [ $# -eq 0 ]; then
-  exec ~/mnn/llm_demo "$CFG"
+  exec "${PIN[@]}" ~/mnn/llm_demo "$CFG"
 fi
 # one question: llm_demo reads one prompt per line, so join the arguments into one line
 P=$(mktemp); trap 'rm -f "$P"' EXIT
 printf '%s\n' "$*" | tr '\n' ' ' > "$P"; echo >> "$P"
-~/mnn/llm_demo "$CFG" "$P" 2>&1 | sed -n '/^prompt file is/,$p' | sed '1d' \
+"${PIN[@]}" ~/mnn/llm_demo "$CFG" "$P" 2>&1 | sed -n '/^prompt file is/,$p' | sed '1d' \
   | grep -vE '^#+$|^\s*$|vision|pixels_mp|audio|sample time|prompt tokens|decode tokens|prefill time|decode time|Update cache|Rusticl'
